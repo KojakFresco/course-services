@@ -2,8 +2,10 @@ from collections.abc import Awaitable, Callable
 from typing import TypeVar
 from uuid import UUID
 
-from course_service.application.ports import IdempotencyRepositoryPort
-from course_service.infrastructure.persistence.repositories import KeyedLockRegistry
+from course_service.application.ports import (
+    IdempotencyLockPort,
+    IdempotencyRepositoryPort,
+)
 
 T = TypeVar("T")
 
@@ -12,7 +14,7 @@ class IdempotencyService:
     def __init__(
         self,
         repository: IdempotencyRepositoryPort,
-        locks: KeyedLockRegistry,
+        locks: IdempotencyLockPort,
     ) -> None:
         self._repository = repository
         self._locks = locks
@@ -26,8 +28,7 @@ class IdempotencyService:
         create: Callable[[], Awaitable[T]],
         get_id: Callable[[T], UUID],
     ) -> T:
-        lock = await self._locks.get_lock(operation, key)
-        async with lock:
+        async with self._locks.lock_for(operation, key):
             entity_id = await self._repository.get(operation, key)
             if entity_id is not None:
                 result = await find_result(entity_id)

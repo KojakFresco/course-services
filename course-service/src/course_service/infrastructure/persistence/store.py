@@ -2,10 +2,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from uuid import UUID
 
-from course_service.web.schemas.assignments import Assignment
-from course_service.web.schemas.courses import Course
-from course_service.web.schemas.reviews import Review
-from course_service.web.schemas.submissions import Submission
+from course_service.domain.entities import Assignment, Course, Review, Submission
 
 
 @dataclass(frozen=True)

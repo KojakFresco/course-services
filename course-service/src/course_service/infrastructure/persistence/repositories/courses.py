@@ -1,12 +1,13 @@
 from uuid import UUID
 
+from course_service.application.models.pagination import Page
+from course_service.application.ports import CourseRepositoryPort
+from course_service.domain.entities import Course
 from course_service.infrastructure.persistence.repositories.locks import ReadWriteLock
-from course_service.infrastructure.persistence.repositories.pagination import Page
 from course_service.infrastructure.persistence.store import InMemoryStore
-from course_service.web.schemas.courses import Course
 
 
-class CourseRepository:
+class CourseRepository(CourseRepositoryPort):
     def __init__(self, store: InMemoryStore | None = None) -> None:
         self._store = store or InMemoryStore()
         self._lock = ReadWriteLock()

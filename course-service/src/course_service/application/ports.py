@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Protocol, Self, TypeVar
+from typing import Protocol, Self, TypeVar, runtime_checkable
 from uuid import UUID
 
-from course_service.infrastructure.persistence.repositories.pagination import Page
-from course_service.web.schemas.assignments import Assignment
-from course_service.web.schemas.courses import Course
-from course_service.web.schemas.reviews import Review
-from course_service.web.schemas.submissions import Artifact, Submission
+from course_service.application.models.pagination import Page
+from course_service.domain.entities import (
+    Assignment,
+    Course,
+    Review,
+    ReviewType,
+    Submission,
+)
 
 T = TypeVar("T")
 
 
+@runtime_checkable
 class CourseRepositoryPort(Protocol):
     async def get(self, course_id: UUID) -> Course | None: ...
 
@@ -26,6 +31,7 @@ class CourseRepositoryPort(Protocol):
     async def delete(self, course_id: UUID) -> bool: ...
 
 
+@runtime_checkable
 class AssignmentRepositoryPort(Protocol):
     async def get(self, assignment_id: UUID) -> Assignment | None: ...
 
@@ -38,6 +44,7 @@ class AssignmentRepositoryPort(Protocol):
     async def delete(self, assignment_id: UUID) -> bool: ...
 
 
+@runtime_checkable
 class SubmissionRepositoryPort(Protocol):
     async def get(self, submission_id: UUID) -> Submission | None: ...
 
@@ -48,22 +55,26 @@ class SubmissionRepositoryPort(Protocol):
     async def list_for_assignment(self, assignment_id: UUID) -> list[Submission]: ...
 
     async def attach_review(
-        self, submission_id: UUID, review_id: UUID, review_type: str
+        self, submission_id: UUID, review: Review
     ) -> Submission | None: ...
 
-    async def get_artifacts(self, submission_id: UUID) -> list[Artifact]: ...
 
-
+@runtime_checkable
 class ReviewRepositoryPort(Protocol):
     async def get(self, review_id: UUID) -> Review | None: ...
 
     async def get_for_submission(self, submission_id: UUID) -> Review | None: ...
+
+    async def get_by_submission_and_type(
+        self, submission_id: UUID, review_type: ReviewType
+    ) -> Review | None: ...
 
     async def create(self, review: Review) -> Review: ...
 
     async def update(self, review: Review) -> Review: ...
 
 
+@runtime_checkable
 class IdempotencyRepositoryPort(Protocol):
     async def get(self, operation: str, key: str) -> UUID | None: ...
 
@@ -80,6 +91,12 @@ class IdempotencyPort(Protocol):
         create: Callable[[], Awaitable[T]],
         get_id: Callable[[T], UUID],
     ) -> T: ...
+
+
+class IdempotencyLockPort(Protocol):
+    def lock_for(
+        self, operation: str, key: str
+    ) -> AbstractAsyncContextManager[None]: ...
 
 
 class EventPublisherPort(Protocol):

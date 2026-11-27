@@ -2,9 +2,13 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from course_service.application.errors import CourseNotFoundError
+from course_service.application.models.commands import (
+    CourseCreateData,
+    CourseUpdateData,
+)
+from course_service.application.models.pagination import Page
 from course_service.application.ports import CourseRepositoryPort, IdempotencyPort
-from course_service.infrastructure.persistence.repositories.pagination import Page
-from course_service.web.schemas.courses import Course, CourseCreate, CourseUpdate
+from course_service.domain.entities import Course
 
 
 class CourseService:
@@ -16,11 +20,16 @@ class CourseService:
         self._repository = repository
         self._idempotency = idempotency
 
-    async def create(self, body: CourseCreate, key: UUID) -> Course:
+    async def create(self, body: CourseCreateData, key: UUID) -> Course:
         async def create_course() -> Course:
             now = datetime.now(UTC)
             return await self._repository.create(
-                Course(id=uuid4(), created_at=now, updated_at=now, **body.model_dump())
+                Course(
+                    id=uuid4(),
+                    created_at=now,
+                    updated_at=now,
+                    **body.model_dump(),
+                )
             )
 
         return await self._idempotency.execute(
@@ -40,12 +49,15 @@ class CourseService:
     async def list(self, *, offset: int = 0, limit: int = 10) -> Page[Course]:
         return await self._repository.list(offset=offset, limit=limit)
 
-    async def update(self, course_id: UUID, body: CourseUpdate) -> Course:
+    async def update(self, course_id: UUID, body: CourseUpdateData) -> Course:
         course = await self.get(course_id)
-        updated = course.model_copy(
-            update=body.model_dump(exclude_unset=True), deep=True
+        updated = Course.model_validate(
+            {
+                **course.model_dump(),
+                **body.model_dump(exclude_unset=True),
+                "updated_at": datetime.now(UTC),
+            }
         )
-        updated.updated_at = datetime.now(UTC)
         return await self._repository.update(updated)
 
     async def delete(self, course_id: UUID) -> None:

@@ -6,6 +6,11 @@ from course_service.application.errors import (
     SubmissionAttemptsLimitExceededError,
     SubmissionNotFoundError,
 )
+from course_service.application.message_contracts import (
+    CHECKS_COMMAND_TOPIC,
+    SIMILARITY_COMMAND_TOPIC,
+)
+from course_service.application.models.commands import SubmissionCreateData
 from course_service.application.ports import (
     AssignmentRepositoryPort,
     IdempotencyPort,
@@ -13,16 +18,7 @@ from course_service.application.ports import (
     SubmissionRepositoryPort,
     UnitOfWorkPort,
 )
-from course_service.infrastructure.messaging.mock_kafka import (
-    CHECKS_COMMAND_TOPIC,
-    SIMILARITY_COMMAND_TOPIC,
-)
-from course_service.web.schemas.submissions import (
-    Artifact,
-    Submission,
-    SubmissionCreate,
-    SubmissionStatus,
-)
+from course_service.domain.entities import Submission, SubmissionStatus
 
 
 class SubmissionService:
@@ -40,7 +36,7 @@ class SubmissionService:
         self._outbox = outbox
         self._unit_of_work = unit_of_work
 
-    async def create(self, body: SubmissionCreate, key: UUID) -> Submission:
+    async def create(self, body: SubmissionCreateData, key: UUID) -> Submission:
         assignment = await self._assignments.get(body.assignment_id)
         if assignment is None:
             raise AssignmentNotFoundError
@@ -48,10 +44,13 @@ class SubmissionService:
         attempts_limit = assignment.attempts_limit
 
         async def create_submission() -> Submission:
-            attempts = await self._repository.list_for_assignment(body.assignment_id)
-            if len(attempts) >= attempts_limit:
-                raise SubmissionAttemptsLimitExceededError
             async with self._unit_of_work:
+                attempts = await self._repository.list_for_assignment(
+                    body.assignment_id
+                )
+                if len(attempts) >= attempts_limit:
+                    raise SubmissionAttemptsLimitExceededError
+
                 submission = await self._repository.create(
                     Submission(
                         id=uuid4(),
@@ -83,7 +82,3 @@ class SubmissionService:
         if submission is None:
             raise SubmissionNotFoundError
         return submission
-
-    async def get_artifacts(self, submission_id: UUID) -> list[Artifact]:
-        await self.get(submission_id)
-        return await self._repository.get_artifacts(submission_id)

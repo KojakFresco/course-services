@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, Header
 
 from course_service.application.container import ApplicationContainer
+from course_service.application.models.commands import SubmissionCreateData
 from course_service.application.services.submissions import SubmissionService
 from course_service.web.dependencies import (
     get_application,
@@ -36,9 +37,11 @@ async def create_submission(
     application: Annotated[ApplicationContainer, Depends(get_application)],
     background_tasks: BackgroundTasks,
 ) -> Submission:
-    submission = await service.create(body, idempotency_key)
+    submission = await service.create(
+        SubmissionCreateData.model_validate(body.model_dump()), idempotency_key
+    )
     background_tasks.add_task(application.outbox_dispatcher.publish_pending)
-    return submission
+    return Submission.model_validate(submission)
 
 
 @submissions_router.get(
@@ -50,7 +53,7 @@ async def get_submission(
     id: UUID,
     service: Annotated[SubmissionService, Depends(get_submission_service)],
 ) -> Submission:
-    return await service.get(id)
+    return Submission.model_validate(await service.get(id))
 
 
 @submissions_router.get(
@@ -62,4 +65,7 @@ async def get_submission_artifacts(
     id: UUID,
     service: Annotated[SubmissionService, Depends(get_submission_service)],
 ) -> list[Artifact]:
-    return await service.get_artifacts(id)
+    submission = await service.get(id)
+    if submission.artifacts_url is None:
+        return []
+    return [Artifact(artifacts_url=submission.artifacts_url)]

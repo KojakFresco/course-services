@@ -47,5 +47,8 @@ class ApplicationContainer:
             self.unit_of_work,
         )
         self.review_service = ReviewService(
-            self.reviews, self.submissions, idempotency_service
+            self.reviews,
+            self.submissions,
+            idempotency_service,
+            self.unit_of_work,
         )

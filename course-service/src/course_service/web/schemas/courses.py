@@ -1,16 +1,10 @@
-from enum import Enum
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
+from course_service.domain.entities import CourseStatus
 from course_service.web.schemas.base_schemas import BaseSchemaModel, Pagination
-
-
-class CourseStatus(Enum):
-    ACTIVE = "ACTIVE"
-    CLOSED = "CLOSED"
-    DRAFT = "DRAFT"
 
 
 class CourseCreate(BaseSchemaModel):

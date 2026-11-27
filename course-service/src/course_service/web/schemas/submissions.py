@@ -1,9 +1,9 @@
-from enum import Enum
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import AnyUrl, AwareDatetime, Field
 
+from course_service.domain.entities import SubmissionStatus
 from course_service.web.schemas.base_schemas import BaseSchemaModel
 
 
@@ -14,13 +14,6 @@ class SubmissionCreate(BaseSchemaModel):
     repository_url: Annotated[
         AnyUrl, Field(examples=["https://github.com/student/lab2-solution"])
     ]
-
-
-class SubmissionStatus(Enum):
-    SUBMITTED = "SUBMITTED"
-    PROCESSING = "PROCESSING"
-    COMPLETED = "COMPLETED"
-    FAILED = "FAILED"
 
 
 class Submission(BaseSchemaModel):

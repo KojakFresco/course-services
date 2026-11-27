@@ -5,17 +5,17 @@ from course_service.application.errors import (
     AssignmentNotFoundError,
     CourseNotFoundError,
 )
+from course_service.application.models.commands import (
+    AssignmentCreateData,
+    AssignmentUpdateData,
+)
+from course_service.application.models.pagination import Page
 from course_service.application.ports import (
     AssignmentRepositoryPort,
     CourseRepositoryPort,
     IdempotencyPort,
 )
-from course_service.infrastructure.persistence.repositories.pagination import Page
-from course_service.web.schemas.assignments import (
-    Assignment,
-    AssignmentCreate,
-    AssignmentUpdate,
-)
+from course_service.domain.entities import Assignment
 
 
 class AssignmentService:
@@ -29,7 +29,7 @@ class AssignmentService:
         self._courses = courses
         self._idempotency = idempotency
 
-    async def create(self, body: AssignmentCreate, key: UUID) -> Assignment:
+    async def create(self, body: AssignmentCreateData, key: UUID) -> Assignment:
         if await self._courses.get(body.course_id) is None:
             raise CourseNotFoundError
 
@@ -61,12 +61,17 @@ class AssignmentService:
     async def list(self, *, offset: int = 0, limit: int = 10) -> Page[Assignment]:
         return await self._repository.list(offset=offset, limit=limit)
 
-    async def update(self, assignment_id: UUID, body: AssignmentUpdate) -> Assignment:
+    async def update(
+        self, assignment_id: UUID, body: AssignmentUpdateData
+    ) -> Assignment:
         assignment = await self.get(assignment_id)
-        updated = assignment.model_copy(
-            update=body.model_dump(exclude_unset=True), deep=True
+        updated = Assignment.model_validate(
+            {
+                **assignment.model_dump(),
+                **body.model_dump(exclude_unset=True),
+                "updated_at": datetime.now(UTC),
+            }
         )
-        updated.updated_at = datetime.now(UTC)
         return await self._repository.update(updated)
 
     async def delete(self, assignment_id: UUID) -> None:

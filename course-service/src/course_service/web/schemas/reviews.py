@@ -1,20 +1,16 @@
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
+from course_service.domain.entities import ReviewStatus
 from course_service.web.schemas.base_schemas import BaseSchemaModel
 
 
-class Type(Enum):
+class Type(StrEnum):
     auto = "auto"
     manual = "manual"
-
-
-class ReviewStatus(Enum):
-    PASSED = "PASSED"
-    FAILED = "FAILED"
 
 
 class ReviewCreate(BaseSchemaModel):

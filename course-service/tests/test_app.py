@@ -5,19 +5,20 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from course_service.application.models.commands import SubmissionCreateData
+from course_service.application.models.pagination import Page
 from course_service.application.ports import OutboxMessage
 from course_service.application.services.submissions import SubmissionService
-from course_service.infrastructure.persistence.outbox import InMemoryOutbox
-from course_service.infrastructure.persistence.repositories.pagination import Page
-from course_service.infrastructure.persistence.store import InMemoryStore
-from course_service.infrastructure.persistence.unit_of_work import InMemoryUnitOfWork
-from course_service.web.schemas.assignments import Assignment
-from course_service.web.schemas.submissions import (
-    Artifact,
+from course_service.domain.entities import (
+    Assignment,
+    Review,
     Submission,
-    SubmissionCreate,
     SubmissionStatus,
 )
+from course_service.infrastructure.persistence.outbox import InMemoryOutbox
+from course_service.infrastructure.persistence.store import InMemoryStore
+from course_service.infrastructure.persistence.unit_of_work import InMemoryUnitOfWork
+from course_service.web.dependencies import get_submission_service
 
 TTest = TypeVar("TTest")
 
@@ -124,6 +125,19 @@ def test_assignment_crud(app_client):
         ).status_code
         == 200
     )
+    updated = app_client.patch(
+        f"/api/v1/assignments/{assignment_id}",
+        json={"materials_url": "https://university.com/materials/lab2.pdf"},
+    )
+    assert (
+        updated.json()["materials_url"] == "https://university.com/materials/lab2.pdf"
+    )
+    cleared = app_client.patch(
+        f"/api/v1/assignments/{assignment_id}",
+        json={"materials_url": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["materials_url"] is None
     assert app_client.delete(f"/api/v1/assignments/{assignment_id}").status_code == 204
 
 
@@ -156,6 +170,10 @@ def test_submissions_and_reviews(app_client):
         app_client.get(f"/api/v1/submissions/{submission_id}/artifacts").status_code
         == 200
     )
+    artifacts = app_client.get(f"/api/v1/submissions/{submission_id}/artifacts")
+
+    assert artifacts.status_code == 200
+    assert artifacts.json() == []
 
     review_response = app_client.post(
         f"/api/v1/submissions/{submission_id}/review",
@@ -173,12 +191,87 @@ def test_submissions_and_reviews(app_client):
     assert review.status_code == 200
     assert review.json()["id"] == review_id
 
+    duplicate = app_client.post(
+        f"/api/v1/submissions/{submission_id}/review",
+        json=REVIEW,
+        headers={"Idempotency-Key": key()},
+    )
+    assert duplicate.status_code == 409
+
     updated = app_client.patch(
         f"/api/v1/submissions/{submission_id}/review",
         json={"mark": 10},
     )
     assert updated.status_code == 200
     assert updated.json()["mark"] == 10
+
+    automatic = app_client.post(
+        f"/api/v1/submissions/{submission_id}/review",
+        json={**REVIEW, "type": "auto"},
+        headers={"Idempotency-Key": key()},
+    )
+    assert automatic.status_code == 201
+    linked_submission = app_client.get(f"/api/v1/submissions/{submission_id}").json()
+    assert linked_submission["review_id"] == review_id
+    assert linked_submission["auto_review_id"] == automatic.json()["id"]
+    preferred_review = app_client.get(f"/api/v1/submissions/{submission_id}/review")
+    assert preferred_review.json()["id"] == review_id
+
+    automatic_only_submission = app_client.post(
+        "/api/v1/submissions",
+        json={**SUBMISSION, "assignment_id": assignment["id"]},
+        headers={"Idempotency-Key": key()},
+    ).json()
+    automatic_only_id = automatic_only_submission["id"]
+    automatic_only_review = app_client.post(
+        f"/api/v1/submissions/{automatic_only_id}/review",
+        json={**REVIEW, "type": "auto"},
+        headers={"Idempotency-Key": key()},
+    )
+    assert automatic_only_review.status_code == 201
+    assert (
+        app_client.get(f"/api/v1/submissions/{automatic_only_id}/review").json()["id"]
+        == automatic_only_review.json()["id"]
+    )
+    rejected_update = app_client.patch(
+        f"/api/v1/submissions/{automatic_only_id}/review",
+        json={"mark": 10},
+    )
+    assert rejected_update.status_code == 400
+
+
+def test_submission_artifacts_returns_url(app_client):
+    submission_id = uuid4()
+
+    submission = Submission.model_validate(
+        {
+            "id": submission_id,
+            "assignment_id": uuid4(),
+            "submitted_at": datetime.now(UTC),
+            "repository_url": "https://github.com/student/solution",
+            "status": SubmissionStatus.SUBMITTED,
+            "artifacts_url": "https://storage.university.com/artifacts/lab2.zip",
+        }
+    )
+
+    class FakeSubmissionService:
+        async def get(self, requested_id: UUID) -> Submission:
+            assert requested_id == submission_id
+            return submission
+
+    app_client.app.dependency_overrides[get_submission_service] = (
+        lambda: FakeSubmissionService()
+    )
+
+    try:
+        response = app_client.get(f"/api/v1/submissions/{submission_id}/artifacts")
+    finally:
+        app_client.app.dependency_overrides.pop(get_submission_service, None)
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"artifacts_url": "https://storage.university.com/artifacts/lab2.zip"}
+    ]
 
 
 def test_idempotency_returns_same_course(app_client):
@@ -253,7 +346,7 @@ async def test_unit_of_work_rolls_back_submission_and_outbox():
 
 
 @pytest.mark.asyncio
-async def test_submission_service_isolated_from_fastapi_and_repositories():
+async def test_submission_service_uses_application_ports_and_domain_entities():
     assignment_id = uuid4()
     assignment = Assignment.model_validate(
         {
@@ -298,12 +391,9 @@ async def test_submission_service_isolated_from_fastapi_and_repositories():
             return submission
 
         async def attach_review(
-            self, submission_id: UUID, review_id: UUID, review_type: str
+            self, submission_id: UUID, review: Review
         ) -> Submission | None:
             return await self.get(submission_id)
-
-        async def get_artifacts(self, submission_id: UUID) -> list[Artifact]:
-            return []
 
     class FakeIdempotency:
         async def execute(
@@ -354,7 +444,7 @@ async def test_submission_service_isolated_from_fastapi_and_repositories():
     )
 
     result = await service.create(
-        SubmissionCreate.model_validate(
+        SubmissionCreateData.model_validate(
             {
                 "assignment_id": assignment_id,
                 "repository_url": "https://github.com/student/solution",
@@ -382,9 +472,13 @@ def test_idempotency_key_is_required(app_client, path, method):
 
 
 def test_not_found_and_invalid_pagination_are_contract_errors(app_client):
-    missing = app_client.get(f"/api/v1/courses/{uuid4()}")
-    assert missing.status_code == 404
-    assert missing.json()["error"]["status"] == 404
+    missing_course = app_client.get(f"/api/v1/courses/{uuid4()}")
+    assert missing_course.status_code == 404
+    assert missing_course.json()["error"]["status"] == 404
+
+    missing_assignment = app_client.get(f"/api/v1/assignments/{uuid4()}")
+    assert missing_assignment.status_code == 404
+    assert missing_assignment.json()["error"]["status"] == 404
 
     invalid = app_client.get("/api/v1/courses?offset=-1")
     assert invalid.status_code == 422

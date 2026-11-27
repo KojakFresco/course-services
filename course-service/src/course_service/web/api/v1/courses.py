@@ -3,6 +3,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
 
+from course_service.application.models.commands import (
+    CourseCreateData,
+    CourseUpdateData,
+)
 from course_service.application.services import CourseService
 from course_service.web.dependencies import (
     get_course_service,
@@ -29,7 +33,7 @@ async def list_courses(
 ) -> CoursesGetResponse:
     page = await service.list(offset=offset, limit=limit)
     return CoursesGetResponse(
-        data=page.items,
+        data=[Course.model_validate(item) for item in page.items],
         pagination=Pagination(offset=page.offset, limit=page.limit, total=page.total),
     )
 
@@ -49,7 +53,10 @@ async def create_course(
     idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
     service: Annotated[CourseService, Depends(get_course_service)],
 ) -> Course:
-    return await service.create(body, idempotency_key)
+    result = await service.create(
+        CourseCreateData.model_validate(body.model_dump()), idempotency_key
+    )
+    return Course.model_validate(result)
 
 
 @courses_router.get(
@@ -61,7 +68,7 @@ async def get_course(
     id: UUID,
     service: Annotated[CourseService, Depends(get_course_service)],
 ) -> Course:
-    return await service.get(id)
+    return Course.model_validate(await service.get(id))
 
 
 @courses_router.patch(
@@ -79,7 +86,8 @@ async def update_course(
     body: CourseUpdate,
     service: Annotated[CourseService, Depends(get_course_service)],
 ) -> Course:
-    return await service.update(id, body)
+    update_data = CourseUpdateData.model_validate(body.model_dump(exclude_unset=True))
+    return Course.model_validate(await service.update(id, update_data))
 
 
 @courses_router.delete(

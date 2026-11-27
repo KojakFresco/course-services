@@ -3,10 +3,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
 
+from course_service.application.models.commands import (
+    AssignmentCreateData,
+    AssignmentUpdateData,
+)
 from course_service.application.services.assignments import AssignmentService
-from course_service.infrastructure.persistence.repositories import AssignmentRepository
 from course_service.web.dependencies import (
-    get_assignment_repository,
     get_assignment_service,
 )
 from course_service.web.schemas.assignments import (
@@ -27,13 +29,13 @@ assignments_router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"
     responses={"401": {"model": ErrorResponse}},
 )
 async def list_assignments(
-    repository: Annotated[AssignmentRepository, Depends(get_assignment_repository)],
+    service: Annotated[AssignmentService, Depends(get_assignment_service)],
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 10,
 ) -> AssignmentsGetResponse:
-    page = await repository.list(offset=offset, limit=limit)
+    page = await service.list(offset=offset, limit=limit)
     return AssignmentsGetResponse(
-        data=page.items,
+        data=[Assignment.model_validate(item) for item in page.items],
         pagination=Pagination(offset=page.offset, limit=page.limit, total=page.total),
     )
 
@@ -53,7 +55,10 @@ async def create_assignment(
     idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
     service: Annotated[AssignmentService, Depends(get_assignment_service)],
 ) -> Assignment:
-    return await service.create(body, idempotency_key)
+    result = await service.create(
+        AssignmentCreateData.model_validate(body.model_dump()), idempotency_key
+    )
+    return Assignment.model_validate(result)
 
 
 @assignments_router.get(
@@ -65,7 +70,7 @@ async def get_assignment(
     id: UUID,
     service: Annotated[AssignmentService, Depends(get_assignment_service)],
 ) -> Assignment:
-    return await service.get(id)
+    return Assignment.model_validate(await service.get(id))
 
 
 @assignments_router.patch(
@@ -83,7 +88,10 @@ async def update_assignment(
     body: AssignmentUpdate,
     service: Annotated[AssignmentService, Depends(get_assignment_service)],
 ) -> Assignment:
-    return await service.update(id, body)
+    update_data = AssignmentUpdateData.model_validate(
+        body.model_dump(exclude_unset=True)
+    )
+    return Assignment.model_validate(await service.update(id, update_data))
 
 
 @assignments_router.delete(

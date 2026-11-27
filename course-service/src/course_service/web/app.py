@@ -10,7 +10,9 @@ from course_service.application.container import ApplicationContainer
 from course_service.application.errors import (
     ApplicationNotConfiguredError,
     AssignmentNotFoundError,
+    AutomaticReviewReadOnlyError,
     CourseNotFoundError,
+    ReviewAlreadyExistsError,
     ReviewNotFoundError,
     SubmissionAttemptsLimitExceededError,
     SubmissionNotFoundError,
@@ -60,6 +62,8 @@ def create_app(
         AssignmentNotFoundError,
         SubmissionNotFoundError,
         ReviewNotFoundError,
+        ReviewAlreadyExistsError,
+        AutomaticReviewReadOnlyError,
         SubmissionAttemptsLimitExceededError,
         ApplicationNotConfiguredError,
     ):

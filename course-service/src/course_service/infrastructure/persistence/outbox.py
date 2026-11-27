@@ -1,4 +1,5 @@
 import asyncio
+from contextvars import ContextVar
 
 from course_service.application.ports import (
     OutboxMessage,
@@ -11,32 +12,34 @@ class InMemoryOutbox(OutboxPort):
         self._messages: list[OutboxMessage] = []
         self._lock = asyncio.Lock()
         self._next_id = 1
-        self._transaction_messages: list[OutboxMessage] | None = None
+        self._transaction_messages: ContextVar[list[OutboxMessage] | None] = ContextVar(
+            "outbox_transaction_messages", default=None
+        )
 
     async def begin(self) -> None:
-        async with self._lock:
-            if self._transaction_messages is not None:
-                raise RuntimeError("Outbox transaction already active")
-            self._transaction_messages = []
+        if self._transaction_messages.get() is not None:
+            raise RuntimeError("Outbox transaction already active")
+        self._transaction_messages.set([])
 
     async def commit(self) -> None:
+        transaction_messages = self._transaction_messages.get()
+        if transaction_messages is None:
+            raise RuntimeError("Outbox transaction is not active")
         async with self._lock:
-            if self._transaction_messages is None:
-                raise RuntimeError("Outbox transaction is not active")
-            self._messages.extend(self._transaction_messages)
-            self._transaction_messages = None
+            self._messages.extend(transaction_messages)
+        self._transaction_messages.set(None)
 
     async def rollback(self) -> None:
-        async with self._lock:
-            if self._transaction_messages is None:
-                raise RuntimeError("Outbox transaction is not active")
-            self._transaction_messages = None
+        if self._transaction_messages.get() is None:
+            raise RuntimeError("Outbox transaction is not active")
+        self._transaction_messages.set(None)
 
     async def add(self, topic: str, payload: dict[str, object]) -> None:
         async with self._lock:
             message = OutboxMessage(self._next_id, topic, payload)
-            if self._transaction_messages is not None:
-                self._transaction_messages.append(message)
+            transaction_messages = self._transaction_messages.get()
+            if transaction_messages is not None:
+                transaction_messages.append(message)
             else:
                 self._messages.append(message)
             self._next_id += 1

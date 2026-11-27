@@ -14,6 +14,14 @@ class ReviewNotFoundError(Exception):
     """The requested review does not exist."""
 
 
+class ReviewAlreadyExistsError(Exception):
+    """The submission already has a review of this type."""
+
+
+class AutomaticReviewReadOnlyError(Exception):
+    """Automatic reviews cannot be edited through the API."""
+
+
 class SubmissionAttemptsLimitExceededError(Exception):
     """A submission would exceed the assignment attempt limit."""
 

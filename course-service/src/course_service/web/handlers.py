@@ -7,7 +7,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from course_service.application.errors import (
     AssignmentNotFoundError,
+    AutomaticReviewReadOnlyError,
     CourseNotFoundError,
+    ReviewAlreadyExistsError,
     ReviewNotFoundError,
     SubmissionAttemptsLimitExceededError,
     SubmissionNotFoundError,
@@ -86,11 +88,15 @@ async def application_error_handler(request: Request, exc: Exception) -> JSONRes
     if isinstance(exc, CourseNotFoundError):
         status = 404
     elif isinstance(exc, AssignmentNotFoundError):
-        status = 400
+        status = 404
     elif isinstance(exc, SubmissionNotFoundError | ReviewNotFoundError):
         status = 404
-    elif isinstance(exc, SubmissionAttemptsLimitExceededError):
+    elif isinstance(
+        exc, SubmissionAttemptsLimitExceededError | ReviewAlreadyExistsError
+    ):
         status = 409
+    elif isinstance(exc, AutomaticReviewReadOnlyError):
+        status = 400
     else:
         status = 500
     return error_response(

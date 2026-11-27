@@ -1,10 +1,11 @@
 import asyncio
 from uuid import UUID
 
+from course_service.application.ports import IdempotencyRepositoryPort
 from course_service.infrastructure.persistence.store import InMemoryStore
 
 
-class IdempotencyRepository:
+class IdempotencyRepository(IdempotencyRepositoryPort):
     def __init__(self, store: InMemoryStore | None = None) -> None:
         self._store = store or InMemoryStore()
         self._lock = asyncio.Lock()

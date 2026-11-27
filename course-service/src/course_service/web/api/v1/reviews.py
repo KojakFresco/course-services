@@ -3,6 +3,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header
 
+from course_service.application.models.commands import (
+    ReviewCreateData,
+    ReviewUpdateData,
+)
 from course_service.application.services.reviews import ReviewService
 from course_service.web.dependencies import (
     get_review_service,
@@ -22,7 +26,7 @@ async def get_submission_review(
     id: UUID,
     service: Annotated[ReviewService, Depends(get_review_service)],
 ) -> Review:
-    return await service.get_for_submission(id)
+    return Review.model_validate(await service.get_for_submission(id))
 
 
 @reviews_router.post(
@@ -41,7 +45,12 @@ async def create_submission_review(
     idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
     service: Annotated[ReviewService, Depends(get_review_service)],
 ) -> Review:
-    return await service.create(id, body, idempotency_key)
+    result = await service.create(
+        id,
+        ReviewCreateData.model_validate(body.model_dump()),
+        idempotency_key,
+    )
+    return Review.model_validate(result)
 
 
 @reviews_router.patch(
@@ -58,4 +67,5 @@ async def update_submission_review(
     body: ReviewUpdate,
     service: Annotated[ReviewService, Depends(get_review_service)],
 ) -> Review:
-    return await service.update(id, body)
+    update_data = ReviewUpdateData.model_validate(body.model_dump(exclude_unset=True))
+    return Review.model_validate(await service.update(id, update_data))
