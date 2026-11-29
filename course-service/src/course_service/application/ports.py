@@ -54,6 +54,10 @@ class SubmissionRepositoryPort(Protocol):
 
     async def list_for_assignment(self, assignment_id: UUID) -> list[Submission]: ...
 
+    async def count_for_assignment_and_student(
+        self, assignment_id: UUID, student_id: UUID
+    ) -> int: ...
+
     async def attach_review(
         self, submission_id: UUID, review: Review
     ) -> Submission | None: ...

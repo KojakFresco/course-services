@@ -59,6 +59,7 @@ class Assignment(DomainEntity):
 class Submission(DomainEntity):
     id: UUID
     assignment_id: UUID
+    student_id: UUID
     submitted_at: AwareDatetime
     repository_url: AnyUrl
     status: SubmissionStatus

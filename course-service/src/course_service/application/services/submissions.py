@@ -45,16 +45,17 @@ class SubmissionService:
 
         async def create_submission() -> Submission:
             async with self._unit_of_work:
-                attempts = await self._repository.list_for_assignment(
-                    body.assignment_id
+                attempts = await self._repository.count_for_assignment_and_student(
+                    body.assignment_id, body.student_id
                 )
-                if len(attempts) >= attempts_limit:
+                if attempts >= attempts_limit:
                     raise SubmissionAttemptsLimitExceededError
 
                 submission = await self._repository.create(
                     Submission(
                         id=uuid4(),
                         assignment_id=body.assignment_id,
+                        student_id=body.student_id,
                         submitted_at=datetime.now(UTC),
                         repository_url=body.repository_url,
                         status=SubmissionStatus.SUBMITTED,

@@ -50,6 +50,7 @@ class AssignmentUpdateData(ApplicationInput):
 
 class SubmissionCreateData(ApplicationInput):
     assignment_id: UUID
+    student_id: UUID
     repository_url: AnyUrl
 
 

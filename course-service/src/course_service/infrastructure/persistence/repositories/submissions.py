@@ -29,6 +29,16 @@ class SubmissionRepository(SubmissionRepositoryPort):
                 if submission.assignment_id == assignment_id
             ]
 
+    async def count_for_assignment_and_student(
+        self, assignment_id: UUID, student_id: UUID
+    ) -> int:
+        async with self._lock.read_lock():
+            return sum(
+                submission.assignment_id == assignment_id
+                and submission.student_id == student_id
+                for submission in self._store.submissions.values()
+            )
+
     async def update(self, submission: Submission) -> Submission:
         async with self._lock.write_lock():
             self._store.submissions[submission.id] = submission

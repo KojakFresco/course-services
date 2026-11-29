@@ -22,6 +22,9 @@ from course_service.web.dependencies import get_submission_service
 
 TTest = TypeVar("TTest")
 
+STUDENT_ID = "77777777-7777-7777-7777-777777777777"
+OTHER_STUDENT_ID = "88888888-8888-8888-8888-888888888888"
+
 COURSE = {
     "title": "Backend-разработка на Python",
     "description": (
@@ -38,6 +41,7 @@ ASSIGNMENT = {
     "date_end": "2026-10-20",
 }
 SUBMISSION = {
+    "student_id": STUDENT_ID,
     "repository_url": "https://github.com/student/lab2-solution",
 }
 REVIEW = {
@@ -160,6 +164,7 @@ def test_submissions_and_reviews(app_client):
     )
     assert submission_response.status_code == 201
     submission_id = submission_response.json()["id"]
+    assert submission_response.json()["student_id"] == STUDENT_ID
     published_topics = [
         message.topic for message in app_client.app.state.application.kafka.messages
     ]
@@ -247,6 +252,7 @@ def test_submission_artifacts_returns_url(app_client):
         {
             "id": submission_id,
             "assignment_id": uuid4(),
+            "student_id": UUID(STUDENT_ID),
             "submitted_at": datetime.now(UTC),
             "repository_url": "https://github.com/student/solution",
             "status": SubmissionStatus.SUBMITTED,
@@ -259,8 +265,8 @@ def test_submission_artifacts_returns_url(app_client):
             assert requested_id == submission_id
             return submission
 
-    app_client.app.dependency_overrides[get_submission_service] = (
-        lambda: FakeSubmissionService()
+    app_client.app.dependency_overrides[get_submission_service] = lambda: (
+        FakeSubmissionService()
     )
 
     try:
@@ -320,6 +326,93 @@ def test_submission_idempotency_does_not_duplicate_kafka_commands(app_client):
     assert len(app_client.app.state.application.kafka.messages) == 2
 
 
+def test_submission_attempt_limit_is_per_student_and_assignment(app_client):
+    course = app_client.post(
+        "/api/v1/courses",
+        json=COURSE,
+        headers={"Idempotency-Key": key()},
+    ).json()
+    assignment = app_client.post(
+        "/api/v1/assignments",
+        json={**ASSIGNMENT, "course_id": course["id"], "attempts_limit": 3},
+        headers={"Idempotency-Key": key()},
+    ).json()
+    other_assignment = app_client.post(
+        "/api/v1/assignments",
+        json={**ASSIGNMENT, "course_id": course["id"], "attempts_limit": 3},
+        headers={"Idempotency-Key": key()},
+    ).json()
+
+    student_payload = {**SUBMISSION, "assignment_id": assignment["id"]}
+    original_key = key()
+    first = app_client.post(
+        "/api/v1/submissions",
+        json=student_payload,
+        headers={"Idempotency-Key": original_key},
+    )
+    assert first.status_code == 201
+    assert first.json()["student_id"] == STUDENT_ID
+
+    repeated = app_client.post(
+        "/api/v1/submissions",
+        json=student_payload,
+        headers={"Idempotency-Key": original_key},
+    )
+    assert repeated.status_code == 201
+    assert repeated.json()["id"] == first.json()["id"]
+
+    second = app_client.post(
+        "/api/v1/submissions",
+        json=student_payload,
+        headers={"Idempotency-Key": key()},
+    )
+    assert second.status_code == 201
+    assert second.json()["id"] != first.json()["id"]
+
+    third = app_client.post(
+        "/api/v1/submissions",
+        json=student_payload,
+        headers={"Idempotency-Key": key()},
+    )
+    assert third.status_code == 201
+    assert third.json()["id"] not in {first.json()["id"], second.json()["id"]}
+
+    repeated_at_limit = app_client.post(
+        "/api/v1/submissions",
+        json=student_payload,
+        headers={"Idempotency-Key": original_key},
+    )
+    assert repeated_at_limit.status_code == 201
+    assert repeated_at_limit.json()["id"] == first.json()["id"]
+
+    over_limit = app_client.post(
+        "/api/v1/submissions",
+        json=student_payload,
+        headers={"Idempotency-Key": key()},
+    )
+    assert over_limit.status_code == 409
+
+    other_student = app_client.post(
+        "/api/v1/submissions",
+        json={
+            **SUBMISSION,
+            "assignment_id": assignment["id"],
+            "student_id": OTHER_STUDENT_ID,
+        },
+        headers={"Idempotency-Key": key()},
+    )
+    assert other_student.status_code == 201
+    assert other_student.json()["student_id"] == OTHER_STUDENT_ID
+
+    another_assignment = app_client.post(
+        "/api/v1/submissions",
+        json={**SUBMISSION, "assignment_id": other_assignment["id"]},
+        headers={"Idempotency-Key": key()},
+    )
+    assert another_assignment.status_code == 201
+    assert another_assignment.json()["student_id"] == STUDENT_ID
+
+
 @pytest.mark.asyncio
 async def test_unit_of_work_rolls_back_submission_and_outbox():
     store = InMemoryStore()
@@ -332,6 +425,7 @@ async def test_unit_of_work_rolls_back_submission_and_outbox():
                 {
                     "id": uuid4(),
                     "assignment_id": uuid4(),
+                    "student_id": UUID(STUDENT_ID),
                     "submitted_at": datetime.now(UTC),
                     "repository_url": "https://github.com/student/solution",
                     "status": SubmissionStatus.SUBMITTED,
@@ -382,6 +476,15 @@ async def test_submission_service_uses_application_ports_and_domain_entities():
 
         async def list_for_assignment(self, requested_id: UUID) -> list[Submission]:
             return [item for item in created if item.assignment_id == requested_id]
+
+        async def count_for_assignment_and_student(
+            self, requested_assignment_id: UUID, student_id: UUID
+        ) -> int:
+            return sum(
+                item.assignment_id == requested_assignment_id
+                and item.student_id == student_id
+                for item in created
+            )
 
         async def create(self, submission: Submission) -> Submission:
             created.append(submission)
@@ -447,6 +550,7 @@ async def test_submission_service_uses_application_ports_and_domain_entities():
         SubmissionCreateData.model_validate(
             {
                 "assignment_id": assignment_id,
+                "student_id": UUID(STUDENT_ID),
                 "repository_url": "https://github.com/student/solution",
             }
         ),

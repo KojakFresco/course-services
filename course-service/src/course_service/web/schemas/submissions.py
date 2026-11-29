@@ -11,6 +11,9 @@ class SubmissionCreate(BaseSchemaModel):
     assignment_id: Annotated[
         UUID, Field(examples=["55555555-5555-5555-5555-555555555555"])
     ]
+    student_id: Annotated[
+        UUID, Field(examples=["77777777-7777-7777-7777-777777777777"])
+    ]
     repository_url: Annotated[
         AnyUrl, Field(examples=["https://github.com/student/lab2-solution"])
     ]
@@ -20,6 +23,9 @@ class Submission(BaseSchemaModel):
     id: Annotated[UUID, Field(examples=["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"])]
     assignment_id: Annotated[
         UUID, Field(examples=["55555555-5555-5555-5555-555555555555"])
+    ]
+    student_id: Annotated[
+        UUID, Field(examples=["77777777-7777-7777-7777-777777777777"])
     ]
     submitted_at: Annotated[AwareDatetime, Field(examples=["2026-10-15T18:24:01Z"])]
     review_id: Annotated[
