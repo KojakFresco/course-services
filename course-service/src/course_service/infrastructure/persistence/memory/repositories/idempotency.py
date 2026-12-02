@@ -2,7 +2,7 @@ import asyncio
 from uuid import UUID
 
 from course_service.application.ports import IdempotencyRepositoryPort
-from course_service.infrastructure.persistence.store import InMemoryStore
+from course_service.infrastructure.persistence.memory.store import InMemoryStore
 
 
 class IdempotencyRepository(IdempotencyRepositoryPort):

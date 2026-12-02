@@ -6,7 +6,6 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Lifespan
 
-from course_service.application.container import ApplicationContainer
 from course_service.application.errors import (
     ApplicationNotConfiguredError,
     AssignmentNotFoundError,
@@ -17,6 +16,7 @@ from course_service.application.errors import (
     SubmissionAttemptsLimitExceededError,
     SubmissionNotFoundError,
 )
+from course_service.bootstrap.application_factory import ApplicationFactory
 from course_service.core.config import Settings
 from course_service.web.handlers import (
     application_error_handler,
@@ -24,6 +24,7 @@ from course_service.web.handlers import (
     unexpected_exception_handler,
     validation_exception_handler,
 )
+from course_service.web.lifespans import lifespan_app
 from course_service.web.middlewares import correlation_middleware
 
 
@@ -38,11 +39,11 @@ class FastAPIParams(TypedDict, total=False):
 def create_app(
     settings: Settings, routers: Sequence[APIRouter], **params: Unpack[FastAPIParams]
 ) -> FastAPI:
+    params.setdefault("lifespan", lifespan_app)
     app_params = {**settings.app.model_dump(), **params}
     app = FastAPI(**app_params)
 
-    app.state.application = ApplicationContainer()
-    app.state.storage_backend = settings.storage_backend
+    app.state.application = ApplicationFactory(database_url=settings.database_url)
     app.state.max_page_size = settings.max_page_size
 
     app.add_exception_handler(

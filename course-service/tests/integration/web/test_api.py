@@ -1,26 +1,14 @@
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Self, TypeVar
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from course_service.application.models.commands import SubmissionCreateData
-from course_service.application.models.pagination import Page
-from course_service.application.ports import OutboxMessage
-from course_service.application.services.submissions import SubmissionService
-from course_service.domain.entities import (
-    Assignment,
-    Review,
-    Submission,
-    SubmissionStatus,
-)
-from course_service.infrastructure.persistence.outbox import InMemoryOutbox
-from course_service.infrastructure.persistence.store import InMemoryStore
-from course_service.infrastructure.persistence.unit_of_work import InMemoryUnitOfWork
+from course_service.domain.entities import Submission, SubmissionStatus
+from course_service.infrastructure.persistence.sqlalchemy.models import OutboxModel
 from course_service.web.dependencies import get_submission_service
-
-TTest = TypeVar("TTest")
 
 STUDENT_ID = "77777777-7777-7777-7777-777777777777"
 OTHER_STUDENT_ID = "88888888-8888-8888-8888-888888888888"
@@ -145,7 +133,11 @@ def test_assignment_crud(app_client):
     assert app_client.delete(f"/api/v1/assignments/{assignment_id}").status_code == 204
 
 
-def test_submissions_and_reviews(app_client):
+@pytest.mark.asyncio
+async def test_submissions_and_reviews(
+    app_client: TestClient,
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
     course = app_client.post(
         "/api/v1/courses",
         json=COURSE,
@@ -165,10 +157,10 @@ def test_submissions_and_reviews(app_client):
     assert submission_response.status_code == 201
     submission_id = submission_response.json()["id"]
     assert submission_response.json()["student_id"] == STUDENT_ID
-    published_topics = [
-        message.topic for message in app_client.app.state.application.kafka.messages
+    assert await _outbox_topics(sqlalchemy_session_maker) == [
+        "checks.command",
+        "similarity.command",
     ]
-    assert published_topics == ["checks.command", "similarity.command"]
 
     assert app_client.get(f"/api/v1/submissions/{submission_id}").status_code == 200
     assert (
@@ -297,7 +289,11 @@ def test_idempotency_returns_same_course(app_client):
     assert first.json()["id"] == second.json()["id"]
 
 
-def test_submission_idempotency_does_not_duplicate_kafka_commands(app_client):
+@pytest.mark.asyncio
+async def test_submission_idempotency_does_not_duplicate_outbox_messages(
+    app_client: TestClient,
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
     course = app_client.post(
         "/api/v1/courses",
         json=COURSE,
@@ -323,7 +319,10 @@ def test_submission_idempotency_does_not_duplicate_kafka_commands(app_client):
     )
 
     assert first.status_code == second.status_code == 201
-    assert len(app_client.app.state.application.kafka.messages) == 2
+    assert await _outbox_topics(sqlalchemy_session_maker) == [
+        "checks.command",
+        "similarity.command",
+    ]
 
 
 def test_submission_attempt_limit_is_per_student_and_assignment(app_client):
@@ -413,154 +412,6 @@ def test_submission_attempt_limit_is_per_student_and_assignment(app_client):
     assert another_assignment.json()["student_id"] == STUDENT_ID
 
 
-@pytest.mark.asyncio
-async def test_unit_of_work_rolls_back_submission_and_outbox():
-    store = InMemoryStore()
-    outbox = InMemoryOutbox()
-    unit_of_work = InMemoryUnitOfWork(store, outbox)
-
-    with pytest.raises(RuntimeError, match="rollback"):
-        async with unit_of_work:
-            submission = Submission.model_validate(
-                {
-                    "id": uuid4(),
-                    "assignment_id": uuid4(),
-                    "student_id": UUID(STUDENT_ID),
-                    "submitted_at": datetime.now(UTC),
-                    "repository_url": "https://github.com/student/solution",
-                    "status": SubmissionStatus.SUBMITTED,
-                }
-            )
-            store.submissions[submission.id] = submission
-            await outbox.add("checks.command", {"submission_id": "test"})
-            raise RuntimeError("rollback")
-
-    assert store.submissions == {}
-    assert await outbox.pending() == []
-
-
-@pytest.mark.asyncio
-async def test_submission_service_uses_application_ports_and_domain_entities():
-    assignment_id = uuid4()
-    assignment = Assignment.model_validate(
-        {
-            **ASSIGNMENT,
-            "id": assignment_id,
-            "course_id": uuid4(),
-            "created_at": datetime.now(UTC),
-            "updated_at": datetime.now(UTC),
-        }
-    )
-    created: list[Submission] = []
-    published: list[str] = []
-
-    class FakeAssignments:
-        async def get(self, requested_id: UUID) -> Assignment | None:
-            return assignment if requested_id == assignment_id else None
-
-        async def list(self, *, offset: int = 0, limit: int = 10) -> Page[Assignment]:
-            return Page(items=[assignment], total=1, offset=offset, limit=limit)
-
-        async def create(self, item: Assignment) -> Assignment:
-            return item
-
-        async def update(self, item: Assignment) -> Assignment:
-            return item
-
-        async def delete(self, requested_id: UUID) -> bool:
-            return requested_id == assignment_id
-
-    class FakeSubmissions:
-        async def get(self, submission_id: UUID) -> Submission | None:
-            return next((item for item in created if item.id == submission_id), None)
-
-        async def list_for_assignment(self, requested_id: UUID) -> list[Submission]:
-            return [item for item in created if item.assignment_id == requested_id]
-
-        async def count_for_assignment_and_student(
-            self, requested_assignment_id: UUID, student_id: UUID
-        ) -> int:
-            return sum(
-                item.assignment_id == requested_assignment_id
-                and item.student_id == student_id
-                for item in created
-            )
-
-        async def create(self, submission: Submission) -> Submission:
-            created.append(submission)
-            return submission
-
-        async def update(self, submission: Submission) -> Submission:
-            return submission
-
-        async def attach_review(
-            self, submission_id: UUID, review: Review
-        ) -> Submission | None:
-            return await self.get(submission_id)
-
-    class FakeIdempotency:
-        async def execute(
-            self,
-            *,
-            operation: str,
-            key: str,
-            find_result: Callable[[UUID], Awaitable[TTest | None]],
-            create: Callable[[], Awaitable[TTest]],
-            get_id: Callable[[TTest], UUID],
-        ) -> TTest:
-            return await create()
-
-    class FakeOutbox:
-        async def begin(self) -> None:
-            return None
-
-        async def commit(self) -> None:
-            return None
-
-        async def rollback(self) -> None:
-            return None
-
-        async def add(self, topic: str, payload: dict[str, object]) -> None:
-            published.append(topic)
-
-        async def pending(self) -> list[OutboxMessage]:
-            return []
-
-        async def mark_published(self, message_id: int) -> None:
-            return None
-
-    class FakeUnitOfWork:
-        async def __aenter__(self) -> Self:
-            return self
-
-        async def __aexit__(
-            self, exc_type: object, exc: object, traceback: object
-        ) -> None:
-            return None
-
-    service = SubmissionService(
-        FakeSubmissions(),
-        FakeAssignments(),
-        FakeIdempotency(),
-        FakeOutbox(),
-        FakeUnitOfWork(),
-    )
-
-    result = await service.create(
-        SubmissionCreateData.model_validate(
-            {
-                "assignment_id": assignment_id,
-                "student_id": UUID(STUDENT_ID),
-                "repository_url": "https://github.com/student/solution",
-            }
-        ),
-        uuid4(),
-    )
-
-    assert result in created
-    assert published == ["checks.command", "similarity.command"]
-
-
 @pytest.mark.parametrize(
     ("path", "method"),
     (
@@ -587,3 +438,13 @@ def test_not_found_and_invalid_pagination_are_contract_errors(app_client):
     invalid = app_client.get("/api/v1/courses?offset=-1")
     assert invalid.status_code == 422
     assert invalid.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def _outbox_topics(
+    session_maker: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    async with session_maker() as session:
+        result = await session.execute(
+            select(OutboxModel.topic).order_by(OutboxModel.id)
+        )
+        return list(result.scalars().all())

@@ -17,5 +17,8 @@ async def lifespan_service_router(app: FastAPI) -> AsyncIterator[None]:
 @asynccontextmanager
 async def lifespan_app(app: FastAPI) -> AsyncIterator[None]:
     logger.debug("Lifespan (app) startup")
-    yield
-    logger.debug("Lifespan (app) shutdown")
+    try:
+        yield
+    finally:
+        await app.state.application.database.dispose()
+        logger.debug("Lifespan (app) shutdown")

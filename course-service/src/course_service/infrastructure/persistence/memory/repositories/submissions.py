@@ -3,8 +3,8 @@ from uuid import UUID
 from course_service.application.errors import ReviewAlreadyExistsError
 from course_service.application.ports import SubmissionRepositoryPort
 from course_service.domain.entities import Review, ReviewType, Submission
-from course_service.infrastructure.persistence.repositories.locks import ReadWriteLock
-from course_service.infrastructure.persistence.store import InMemoryStore
+from course_service.infrastructure.persistence.locks import ReadWriteLock
+from course_service.infrastructure.persistence.memory.store import InMemoryStore
 
 
 class SubmissionRepository(SubmissionRepositoryPort):

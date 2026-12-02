@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Protocol, Self, TypeVar, runtime_checkable
+from types import TracebackType
+from typing import Protocol, Self, runtime_checkable
 from uuid import UUID
 
 from course_service.application.models.pagination import Page
@@ -14,8 +14,6 @@ from course_service.domain.entities import (
     ReviewType,
     Submission,
 )
-
-T = TypeVar("T")
 
 
 @runtime_checkable
@@ -50,17 +48,11 @@ class SubmissionRepositoryPort(Protocol):
 
     async def create(self, submission: Submission) -> Submission: ...
 
-    async def update(self, submission: Submission) -> Submission: ...
-
     async def list_for_assignment(self, assignment_id: UUID) -> list[Submission]: ...
 
     async def count_for_assignment_and_student(
         self, assignment_id: UUID, student_id: UUID
     ) -> int: ...
-
-    async def attach_review(
-        self, submission_id: UUID, review: Review
-    ) -> Submission | None: ...
 
 
 @runtime_checkable
@@ -73,7 +65,7 @@ class ReviewRepositoryPort(Protocol):
         self, submission_id: UUID, review_type: ReviewType
     ) -> Review | None: ...
 
-    async def create(self, review: Review) -> Review: ...
+    async def create(self, review: Review, submission_id: UUID) -> Review: ...
 
     async def update(self, review: Review) -> Review: ...
 
@@ -83,18 +75,6 @@ class IdempotencyRepositoryPort(Protocol):
     async def get(self, operation: str, key: str) -> UUID | None: ...
 
     async def save(self, operation: str, key: str, entity_id: UUID) -> None: ...
-
-
-class IdempotencyPort(Protocol):
-    async def execute(
-        self,
-        *,
-        operation: str,
-        key: str,
-        find_result: Callable[[UUID], Awaitable[T | None]],
-        create: Callable[[], Awaitable[T]],
-        get_id: Callable[[T], UUID],
-    ) -> T: ...
 
 
 class IdempotencyLockPort(Protocol):
@@ -114,12 +94,6 @@ class OutboxPort(Protocol):
 
     async def mark_published(self, message_id: int) -> None: ...
 
-    async def begin(self) -> None: ...
-
-    async def commit(self) -> None: ...
-
-    async def rollback(self) -> None: ...
-
 
 @dataclass(frozen=True)
 class OutboxMessage:
@@ -130,8 +104,29 @@ class OutboxMessage:
 
 
 class UnitOfWorkPort(Protocol):
+    @property
+    def courses(self) -> CourseRepositoryPort: ...
+
+    @property
+    def assignments(self) -> AssignmentRepositoryPort: ...
+
+    @property
+    def submissions(self) -> SubmissionRepositoryPort: ...
+
+    @property
+    def reviews(self) -> ReviewRepositoryPort: ...
+
+    @property
+    def idempotency(self) -> IdempotencyRepositoryPort: ...
+
+    @property
+    def outbox(self) -> OutboxPort: ...
+
     async def __aenter__(self) -> Self: ...
 
     async def __aexit__(
-        self, exc_type: object, exc: object, traceback: object
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
     ) -> None: ...

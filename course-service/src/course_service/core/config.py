@@ -1,5 +1,5 @@
 import functools
-from typing import Literal, final
+from typing import final
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -17,7 +17,7 @@ class AppSettings(BaseSettings):
 @final
 class Settings(BaseSettings):
     app: AppSettings
-    storage_backend: Literal["memory"] = "memory"
+    database_url: str
     max_page_size: int = 100
 
     model_config = SettingsConfigDict(

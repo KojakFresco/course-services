@@ -2,21 +2,20 @@ from uuid import UUID
 
 from course_service.application.ports import (
     ReviewRepositoryPort,
-    SubmissionRepositoryPort,
 )
 from course_service.domain.entities import Review, ReviewType
-from course_service.infrastructure.persistence.repositories.locks import ReadWriteLock
-from course_service.infrastructure.persistence.repositories.submissions import (
+from course_service.infrastructure.persistence.locks import ReadWriteLock
+from course_service.infrastructure.persistence.memory.repositories.submissions import (
     SubmissionRepository,
 )
-from course_service.infrastructure.persistence.store import InMemoryStore
+from course_service.infrastructure.persistence.memory.store import InMemoryStore
 
 
 class ReviewRepository(ReviewRepositoryPort):
     def __init__(
         self,
         store: InMemoryStore | None = None,
-        submissions: SubmissionRepositoryPort | None = None,
+        submissions: SubmissionRepository | None = None,
     ) -> None:
         self._store = store or InMemoryStore()
         self._submissions = submissions or SubmissionRepository(self._store)
@@ -52,10 +51,13 @@ class ReviewRepository(ReviewRepositoryPort):
             return None
         return review
 
-    async def create(self, review: Review) -> Review:
+    async def create(self, review: Review, submission_id: UUID) -> Review:
         async with self._lock.write_lock():
             self._store.reviews[review.id] = review
-            return review
+        linked_submission = await self._submissions.attach_review(submission_id, review)
+        if linked_submission is None:
+            raise RuntimeError("Submission disappeared while creating review")
+        return review
 
     async def update(self, review: Review) -> Review:
         async with self._lock.write_lock():

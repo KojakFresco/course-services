@@ -7,59 +7,69 @@ from course_service.application.models.commands import (
     CourseUpdateData,
 )
 from course_service.application.models.pagination import Page
-from course_service.application.ports import CourseRepositoryPort, IdempotencyPort
+from course_service.application.ports import UnitOfWorkPort
+from course_service.application.services.idempotency import IdempotencyService
 from course_service.domain.entities import Course
 
 
 class CourseService:
     def __init__(
         self,
-        repository: CourseRepositoryPort,
-        idempotency: IdempotencyPort,
+        unit_of_work: UnitOfWorkPort,
+        idempotency: IdempotencyService,
     ) -> None:
-        self._repository = repository
+        self._unit_of_work = unit_of_work
         self._idempotency = idempotency
 
     async def create(self, body: CourseCreateData, key: UUID) -> Course:
-        async def create_course() -> Course:
-            now = datetime.now(UTC)
-            return await self._repository.create(
-                Course(
-                    id=uuid4(),
-                    created_at=now,
-                    updated_at=now,
-                    **body.model_dump(),
+        async with self._unit_of_work as uow:
+
+            async def create_course() -> Course:
+                now = datetime.now(UTC)
+                return await uow.courses.create(
+                    Course(
+                        id=uuid4(),
+                        created_at=now,
+                        updated_at=now,
+                        **body.model_dump(),
+                    )
                 )
+
+            return await self._idempotency.execute(
+                uow=uow,
+                operation="create_course",
+                key=str(key),
+                find_result=uow.courses.get,
+                create=create_course,
+                get_id=lambda course: course.id,
             )
 
-        return await self._idempotency.execute(
-            operation="create_course",
-            key=str(key),
-            find_result=self._repository.get,
-            create=create_course,
-            get_id=lambda course: course.id,
-        )
-
     async def get(self, course_id: UUID) -> Course:
-        course = await self._repository.get(course_id)
+        async with self._unit_of_work as uow:
+            course = await uow.courses.get(course_id)
         if course is None:
             raise CourseNotFoundError
         return course
 
     async def list(self, *, offset: int = 0, limit: int = 10) -> Page[Course]:
-        return await self._repository.list(offset=offset, limit=limit)
+        async with self._unit_of_work as uow:
+            return await uow.courses.list(offset=offset, limit=limit)
 
     async def update(self, course_id: UUID, body: CourseUpdateData) -> Course:
-        course = await self.get(course_id)
-        updated = Course.model_validate(
-            {
-                **course.model_dump(),
-                **body.model_dump(exclude_unset=True),
-                "updated_at": datetime.now(UTC),
-            }
-        )
-        return await self._repository.update(updated)
+        async with self._unit_of_work as uow:
+            course = await uow.courses.get(course_id)
+            if course is None:
+                raise CourseNotFoundError
+            updated = Course.model_validate(
+                {
+                    **course.model_dump(),
+                    **body.model_dump(exclude_unset=True),
+                    "updated_at": datetime.now(UTC),
+                }
+            )
+            return await uow.courses.update(updated)
 
     async def delete(self, course_id: UUID) -> None:
-        if not await self._repository.delete(course_id):
-            raise CourseNotFoundError
+        async with self._unit_of_work as uow:
+            if not await uow.courses.delete(course_id):
+                raise CourseNotFoundError

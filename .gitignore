@@ -5,6 +5,7 @@ build/
 dist/
 wheels/
 *.egg-info
+.coverage
 
 # Virtual environments
 .venv
@@ -12,8 +13,6 @@ wheels/
 .idea
 
 .env
-
-.coverage
 
 uv.lock
 

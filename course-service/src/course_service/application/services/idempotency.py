@@ -4,7 +4,7 @@ from uuid import UUID
 
 from course_service.application.ports import (
     IdempotencyLockPort,
-    IdempotencyRepositoryPort,
+    UnitOfWorkPort,
 )
 
 T = TypeVar("T")
@@ -13,15 +13,14 @@ T = TypeVar("T")
 class IdempotencyService:
     def __init__(
         self,
-        repository: IdempotencyRepositoryPort,
         locks: IdempotencyLockPort,
     ) -> None:
-        self._repository = repository
         self._locks = locks
 
     async def execute(
         self,
         *,
+        uow: UnitOfWorkPort,
         operation: str,
         key: str,
         find_result: Callable[[UUID], Awaitable[T | None]],
@@ -29,7 +28,7 @@ class IdempotencyService:
         get_id: Callable[[T], UUID],
     ) -> T:
         async with self._locks.lock_for(operation, key):
-            entity_id = await self._repository.get(operation, key)
+            entity_id = await uow.idempotency.get(operation, key)
             if entity_id is not None:
                 result = await find_result(entity_id)
                 if result is None:
@@ -37,5 +36,5 @@ class IdempotencyService:
                 return result
 
             result = await create()
-            await self._repository.save(operation, key, get_id(result))
+            await uow.idempotency.save(operation, key, get_id(result))
             return result

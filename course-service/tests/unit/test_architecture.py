@@ -11,17 +11,17 @@ from course_service.application.ports import (
     ReviewRepositoryPort,
     SubmissionRepositoryPort,
 )
-from course_service.infrastructure.persistence.outbox import InMemoryOutbox
-from course_service.infrastructure.persistence.repositories import (
+from course_service.infrastructure.persistence.locks import ReadWriteLock
+from course_service.infrastructure.persistence.memory.outbox import InMemoryOutbox
+from course_service.infrastructure.persistence.memory.repositories import (
     AssignmentRepository,
     CourseRepository,
     IdempotencyRepository,
     ReviewRepository,
     SubmissionRepository,
 )
-from course_service.infrastructure.persistence.repositories.locks import ReadWriteLock
 
-PACKAGE_ROOT = Path(__file__).parents[1] / "src" / "course_service"
+PACKAGE_ROOT = Path(__file__).parents[2] / "src" / "course_service"
 
 
 def _imports(path: Path) -> set[str]:
@@ -67,7 +67,7 @@ def test_in_memory_repositories_implement_application_ports():
 
 @pytest.mark.asyncio
 async def test_keyed_lock_registry_releases_unused_locks():
-    from course_service.infrastructure.persistence.repositories.locks import (
+    from course_service.infrastructure.persistence.locks import (
         KeyedLockRegistry,
     )
 
@@ -82,8 +82,9 @@ async def test_cancelled_writer_does_not_leave_read_write_lock_blocked():
     lock = ReadWriteLock()
     async with lock.read_lock():
         writer = asyncio.create_task(_wait_for_write_lock(lock))
-        while not lock._writer:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(1):
+            while not lock._writer:
+                await asyncio.sleep(0)
         writer.cancel()
         with pytest.raises(asyncio.CancelledError):
             await writer
