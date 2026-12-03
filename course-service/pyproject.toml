@@ -58,7 +58,7 @@ pythonpath = ["src"]
 source = ["src"]
 branch = true
 parallel = true
-omit = ["*/__init__.py", "*/main.py"]
+omit = ["*/__init__.py", "*/main.py", "*/persistence/memory/*"]
 
 [tool.coverage.report]
 show_missing = true

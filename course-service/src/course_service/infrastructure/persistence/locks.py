@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 
 class ReadWriteLock:
@@ -52,12 +52,17 @@ class KeyedLockRegistry:
         self._locks: dict[tuple[str, str], _KeyedLockEntry] = {}
         self._lock = asyncio.Lock()
 
+    def lock_for(self, operation: str, key: str) -> AbstractAsyncContextManager[None]:
+        return self._lock_for(operation, key)
+
     @asynccontextmanager
-    async def lock_for(self, operation: str, key: str) -> AsyncIterator[None]:
+    async def _lock_for(self, operation: str, key: str) -> AsyncIterator[None]:
         lock_key = (operation, key)
+
         async with self._lock:
             entry = self._locks.setdefault(lock_key, _KeyedLockEntry())
             entry.users += 1
+
         acquired = False
         try:
             await entry.lock.acquire()
@@ -66,6 +71,7 @@ class KeyedLockRegistry:
         finally:
             if acquired:
                 entry.lock.release()
+
             async with self._lock:
                 entry.users -= 1
                 if entry.users == 0:
