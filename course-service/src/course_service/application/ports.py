@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
 from typing import Protocol, Self, runtime_checkable
 from uuid import UUID
 
+from course_service.application.models.integration_requests import (
+    IntegrationRequestDTO,
+)
+from course_service.application.models.materials import MaterialsImportReceipt
 from course_service.application.models.pagination import Page
 from course_service.domain.entities import (
     Assignment,
@@ -87,6 +93,75 @@ class EventPublisherPort(Protocol):
     async def publish(self, topic: str, payload: dict[str, object]) -> None: ...
 
 
+@runtime_checkable
+class MaterialsStoragePort(Protocol):
+    async def import_materials(
+        self,
+        source_url: str,
+        course_id: UUID,
+        assignment_id: UUID,
+        idempotency_key: str,
+    ) -> MaterialsImportReceipt: ...
+
+
+@runtime_checkable
+class IntegrationRequestRepositoryPort(Protocol):
+    async def add(
+        self,
+        service: str,
+        operation: str,
+        payload: dict[str, object],
+    ) -> IntegrationRequestDTO: ...
+
+    async def get_pending(
+        self, *, now: datetime | None = None, limit: int = 100
+    ) -> list[IntegrationRequestDTO]: ...
+
+    async def get_by_id(self, request_id: UUID) -> IntegrationRequestDTO | None: ...
+
+    async def claim_for_processing(
+        self,
+        request_id: UUID,
+        *,
+        now: datetime,
+        lease_until: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> IntegrationRequestDTO | None: ...
+
+    async def mark_accepted(
+        self, request_id: UUID, *, lease_until: datetime
+    ) -> bool: ...
+
+    async def mark_retry(
+        self,
+        request_id: UUID,
+        *,
+        lease_until: datetime,
+        next_retry_at: datetime,
+        last_error: str,
+    ) -> bool: ...
+
+    async def mark_failed(
+        self, request_id: UUID, *, lease_until: datetime, last_error: str
+    ) -> bool: ...
+
+    async def mark_failed_before_attempt(
+        self,
+        request_id: UUID,
+        *,
+        last_error: str,
+        now: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> bool: ...
+
+
+@runtime_checkable
+class IntegrationRequestHandlerPort(Protocol):
+    def prepare(
+        self, request: IntegrationRequestDTO
+    ) -> Callable[[], Awaitable[None]]: ...
+
+
 class OutboxPort(Protocol):
     async def add(self, topic: str, payload: dict[str, object]) -> None: ...
 
@@ -121,6 +196,9 @@ class UnitOfWorkPort(Protocol):
 
     @property
     def outbox(self) -> OutboxPort: ...
+
+    @property
+    def integration_requests(self) -> IntegrationRequestRepositoryPort: ...
 
     async def __aenter__(self) -> Self: ...
 

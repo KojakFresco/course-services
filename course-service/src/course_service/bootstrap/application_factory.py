@@ -1,12 +1,25 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from course_service.application.ports import UnitOfWorkPort
 from course_service.application.services import CourseService
 from course_service.application.services.assignments import AssignmentService
 from course_service.application.services.idempotency import IdempotencyService
+from course_service.application.services.integration_request_dispatcher import (
+    IntegrationRequestDispatcher,
+)
+from course_service.application.services.integration_request_handlers import (
+    MaterialsStorageImportHandler,
+)
 from course_service.application.services.reviews import ReviewService
 from course_service.application.services.submissions import SubmissionService
+from course_service.core.config import Settings
+from course_service.infrastructure.http.materials_storage import (
+    MaterialsStorageHttpClient,
+)
 from course_service.infrastructure.messaging.dispatcher import OutboxDispatcher
 from course_service.infrastructure.messaging.mock_kafka import MockKafkaPublisher
 from course_service.infrastructure.persistence.locks import KeyedLockRegistry
@@ -25,14 +38,62 @@ class RequestServices:
 
 
 class ApplicationFactory:
-    def __init__(self, *, database_url: str) -> None:
-        self.database = Database(database_url)
+    def __init__(self, *, settings: Settings) -> None:
+        self.database = Database(settings.database_url)
+        self.materials_storage = MaterialsStorageHttpClient(
+            base_url=settings.materials_storage_base_url,
+            bearer_token=settings.materials_storage_bearer_token,
+            connect_timeout=settings.materials_storage_connect_timeout,
+            sock_read_timeout=settings.materials_storage_sock_read_timeout,
+            total_timeout=settings.materials_storage_total_timeout,
+            connection_limit=settings.materials_storage_connection_limit,
+            connection_limit_per_host=(
+                settings.materials_storage_connection_limit_per_host
+            ),
+        )
+        materials_storage_handler = MaterialsStorageImportHandler(
+            self.materials_storage,
+            configured=bool(settings.materials_storage_bearer_token.get_secret_value()),
+        )
+        self.integration_request_dispatcher = IntegrationRequestDispatcher(
+            unit_of_work_factory=self._integration_unit_of_work,
+            handlers={
+                ("materials_storage", "import_materials"): materials_storage_handler
+            },
+            poll_interval=settings.integration_requests_poll_interval_seconds,
+            batch_size=settings.integration_requests_max_concurrency,
+            max_attempts=settings.integration_requests_max_attempts,
+            base_delay=settings.integration_requests_retry_base_delay_seconds,
+            max_delay=settings.integration_requests_retry_max_delay_seconds,
+            jitter_ratio=settings.integration_requests_retry_jitter_ratio,
+            processing_lease_seconds=(
+                settings.integration_requests_processing_lease_seconds
+            ),
+        )
         self._idempotency_locks = KeyedLockRegistry()
         self._publisher = MockKafkaPublisher()
         self.outbox_dispatcher = OutboxDispatcher(
             self.database.session_maker,
             self._publisher,
         )
+
+    async def start(self) -> None:
+        await self.materials_storage.start()
+        await self.integration_request_dispatcher.start()
+
+    async def close(self) -> None:
+        try:
+            await self.integration_request_dispatcher.stop()
+        finally:
+            await self.materials_storage.close()
+
+    @asynccontextmanager
+    async def _integration_unit_of_work(self) -> AsyncIterator[UnitOfWorkPort]:
+        async with (
+            self.database.session_maker() as session,
+            UnitOfWork(session) as unit_of_work,
+        ):
+            yield unit_of_work
 
     def build_request_services(self, session: AsyncSession) -> RequestServices:
         uow = UnitOfWork(session)

@@ -8,6 +8,7 @@ from course_service.application.ports import (
     AssignmentRepositoryPort,
     CourseRepositoryPort,
     IdempotencyRepositoryPort,
+    IntegrationRequestRepositoryPort,
     OutboxPort,
     ReviewRepositoryPort,
     SubmissionRepositoryPort,
@@ -17,6 +18,7 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories import (
     AssignmentRepository,
     CourseRepository,
     IdempotencyRepository,
+    IntegrationRequestRepository,
     ReviewRepository,
     SubmissionRepository,
 )
@@ -36,6 +38,7 @@ class UnitOfWork(UnitOfWorkPort):
         self._reviews = ReviewRepository(session)
         self._idempotency = IdempotencyRepository(session)
         self._outbox = OutboxRepository(session)
+        self._integration_requests = IntegrationRequestRepository(session)
         self._transaction: AsyncSessionTransaction | None = None
         self._started = False
 
@@ -62,6 +65,10 @@ class UnitOfWork(UnitOfWorkPort):
     @property
     def outbox(self) -> OutboxPort:
         return self._outbox
+
+    @property
+    def integration_requests(self) -> IntegrationRequestRepositoryPort:
+        return self._integration_requests
 
     async def __aenter__(self) -> Self:
         if self._started:

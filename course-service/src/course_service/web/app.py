@@ -43,7 +43,7 @@ def create_app(
     app_params = {**settings.app.model_dump(), **params}
     app = FastAPI(**app_params)
 
-    app.state.application = ApplicationFactory(database_url=settings.database_url)
+    app.state.application = ApplicationFactory(settings=settings)
     app.state.max_page_size = settings.max_page_size
 
     app.add_exception_handler(

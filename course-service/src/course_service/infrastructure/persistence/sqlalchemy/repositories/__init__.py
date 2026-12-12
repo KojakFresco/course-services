@@ -7,6 +7,9 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories.courses i
 from course_service.infrastructure.persistence.sqlalchemy.repositories.idempotency import (
     IdempotencyRepository,
 )
+from course_service.infrastructure.persistence.sqlalchemy.repositories.integration_requests import (
+    IntegrationRequestRepository,
+)
 from course_service.infrastructure.persistence.sqlalchemy.repositories.reviews import (
     ReviewRepository,
 )
@@ -18,6 +21,7 @@ __all__ = [
     "AssignmentRepository",
     "CourseRepository",
     "IdempotencyRepository",
+    "IntegrationRequestRepository",
     "ReviewRepository",
     "SubmissionRepository",
 ]

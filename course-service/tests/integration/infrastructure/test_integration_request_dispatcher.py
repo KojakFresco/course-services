@@ -1,0 +1,483 @@
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from course_service.application.errors import (
+    PermanentIntegrationRequestError,
+    RetryableIntegrationRequestError,
+)
+from course_service.application.models.integration_requests import (
+    IntegrationRequestDTO,
+    IntegrationRequestStatus,
+)
+from course_service.application.models.materials import MaterialsImportReceipt
+from course_service.application.ports import UnitOfWorkPort
+from course_service.application.services.integration_request_dispatcher import (
+    IntegrationRequestDispatcher,
+    calculate_retry_at,
+    calculate_retry_delay,
+)
+from course_service.application.services.integration_request_handlers import (
+    MaterialsStorageImportHandler,
+)
+from course_service.core.config import AppSettings, Settings
+from course_service.infrastructure.persistence.sqlalchemy.models.integration_requests import (
+    IntegrationRequestModel,
+)
+from course_service.infrastructure.persistence.sqlalchemy.repositories.integration_requests import (
+    IntegrationRequestRepository,
+)
+from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
+    UnitOfWork,
+)
+
+MATERIALS_SERVICE = "materials_storage"
+IMPORT_OPERATION = "import_materials"
+
+
+class ScriptedMaterialsStorage:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, UUID, UUID, str]] = []
+        self.outcomes: list[Exception | None] = []
+        self.on_call: Callable[[], None] | None = None
+
+    async def import_materials(
+        self,
+        source_url: str,
+        course_id: UUID,
+        assignment_id: UUID,
+        idempotency_key: str,
+    ) -> MaterialsImportReceipt:
+        self.calls.append((source_url, course_id, assignment_id, idempotency_key))
+        if self.on_call is not None:
+            self.on_call()
+        outcome = self.outcomes.pop(0) if self.outcomes else None
+        if outcome is not None:
+            raise outcome
+        return MaterialsImportReceipt(id="storage-job", status="processing")
+
+
+def _uow_factory(
+    session_maker: async_sessionmaker[AsyncSession],
+    on_active_change: Callable[[int], None] | None = None,
+) -> Callable[[], AbstractAsyncContextManager[UnitOfWorkPort]]:
+    @asynccontextmanager
+    async def create_uow() -> AsyncIterator[UnitOfWorkPort]:
+        async with session_maker() as session, UnitOfWork(session) as unit_of_work:
+            if on_active_change is not None:
+                on_active_change(1)
+            try:
+                yield unit_of_work
+            finally:
+                if on_active_change is not None:
+                    on_active_change(-1)
+
+    return create_uow
+
+
+def _dispatcher(
+    session_maker: async_sessionmaker[AsyncSession],
+    storage: ScriptedMaterialsStorage,
+    *,
+    now: datetime,
+    active_transactions: list[int] | None = None,
+    max_concurrency: int = 4,
+    max_attempts: int = 4,
+    retry_after_random: float = 0.0,
+) -> IntegrationRequestDispatcher:
+    def track_active(delta: int) -> None:
+        if active_transactions is not None:
+            active_transactions[0] += delta
+
+    return IntegrationRequestDispatcher(
+        unit_of_work_factory=_uow_factory(session_maker, track_active),
+        handlers={
+            (MATERIALS_SERVICE, IMPORT_OPERATION): MaterialsStorageImportHandler(
+                storage, configured=True
+            )
+        },
+        poll_interval=0.01,
+        batch_size=max_concurrency,
+        max_attempts=max_attempts,
+        base_delay=2.0,
+        max_delay=30.0,
+        jitter_ratio=0.2,
+        processing_lease_seconds=45.0,
+        clock=lambda: now,
+        random_uniform=lambda low, high: min(high, max(low, retry_after_random)),
+    )
+
+
+async def _add_request(
+    session_maker: async_sessionmaker[AsyncSession],
+    *,
+    payload: dict[str, object] | None = None,
+    service: str = MATERIALS_SERVICE,
+    operation: str = IMPORT_OPERATION,
+) -> IntegrationRequestDTO:
+    async with session_maker() as session, UnitOfWork(session) as uow:
+        return await uow.integration_requests.add(
+            service,
+            operation,
+            payload
+            if payload is not None
+            else {
+                "url": "https://example.test/materials.zip",
+                "course_id": str(uuid4()),
+                "assignment_id": str(uuid4()),
+            },
+        )
+
+
+async def _load_request(
+    session_maker: async_sessionmaker[AsyncSession], request_id: UUID
+) -> IntegrationRequestModel:
+    async with session_maker() as session:
+        request = await session.get(IntegrationRequestModel, request_id)
+    assert request is not None
+    return request
+
+
+@pytest.mark.asyncio
+async def test_dispatch_sends_once_and_accepts_outside_database_transaction(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    request = await _add_request(sqlalchemy_session_maker)
+    storage = ScriptedMaterialsStorage()
+    active_transactions = [0]
+
+    def assert_no_transaction() -> None:
+        assert active_transactions[0] == 0
+
+    storage.on_call = assert_no_transaction
+    dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now,
+        active_transactions=active_transactions,
+    )
+
+    await dispatcher.dispatch_pending_once()
+
+    persisted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert len(storage.calls) == 1
+    assert storage.calls[0][3] == str(request.id)
+    assert persisted.status is IntegrationRequestStatus.ACCEPTED
+    assert persisted.attempts == 1
+    assert persisted.processing_lease_until is None
+    assert active_transactions == [0]
+
+
+@pytest.mark.asyncio
+async def test_retry_uses_backoff_and_stable_idempotency_key(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 12, 13, 12, tzinfo=UTC)
+    request = await _add_request(sqlalchemy_session_maker)
+    storage = ScriptedMaterialsStorage()
+    storage.outcomes = [
+        RetryableIntegrationRequestError(
+            "temporary", retry_after_at=now + timedelta(seconds=20)
+        ),
+        None,
+    ]
+    dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now,
+        retry_after_random=0.5,
+    )
+
+    await dispatcher.dispatch_pending_once()
+    retrying = await _load_request(sqlalchemy_session_maker, request.id)
+    assert retrying.status is IntegrationRequestStatus.RETRY
+    assert retrying.attempts == 1
+    assert retrying.next_retry_at == (now + timedelta(seconds=20)).replace(tzinfo=None)
+
+    assert retrying.next_retry_at is not None
+    second_dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=retrying.next_retry_at.replace(tzinfo=UTC),
+    )
+    await second_dispatcher.dispatch_pending_once()
+    accepted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert accepted.status is IntegrationRequestStatus.ACCEPTED
+    assert accepted.attempts == 2
+    assert [call[3] for call in storage.calls] == [str(request.id), str(request.id)]
+
+
+@pytest.mark.asyncio
+async def test_permanent_error_and_attempt_exhaustion_mark_failed(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    permanent_request = await _add_request(sqlalchemy_session_maker)
+    permanent_storage = ScriptedMaterialsStorage()
+    permanent_storage.outcomes = [PermanentIntegrationRequestError("bad request")]
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        permanent_storage,
+        now=now,
+    ).dispatch_pending_once()
+    permanent = await _load_request(sqlalchemy_session_maker, permanent_request.id)
+    assert permanent.status is IntegrationRequestStatus.FAILED
+    assert permanent.attempts == 1
+
+    exhausted_request = await _add_request(sqlalchemy_session_maker)
+    retrying_storage = ScriptedMaterialsStorage()
+    retrying_storage.outcomes = [RetryableIntegrationRequestError("timeout")]
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        retrying_storage,
+        now=now,
+        max_attempts=1,
+    ).dispatch_pending_once()
+    exhausted = await _load_request(sqlalchemy_session_maker, exhausted_request.id)
+    assert exhausted.status is IntegrationRequestStatus.FAILED
+    assert exhausted.attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_handler_and_invalid_payload_do_not_consume_attempts(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    missing_request = await _add_request(
+        sqlalchemy_session_maker,
+        service="unknown_storage",
+    )
+    storage = ScriptedMaterialsStorage()
+    missing_dispatcher = IntegrationRequestDispatcher(
+        unit_of_work_factory=_uow_factory(sqlalchemy_session_maker),
+        handlers={},
+        poll_interval=1,
+        batch_size=4,
+        max_attempts=4,
+        base_delay=1,
+        max_delay=10,
+        jitter_ratio=0,
+        processing_lease_seconds=30,
+        clock=lambda: now,
+        random_uniform=lambda low, high: 0,
+    )
+    await missing_dispatcher.dispatch_pending_once()
+    missing = await _load_request(sqlalchemy_session_maker, missing_request.id)
+    assert missing.status is IntegrationRequestStatus.FAILED
+    assert missing.attempts == 0
+    assert storage.calls == []
+
+    invalid_request = await _add_request(
+        sqlalchemy_session_maker,
+        payload={"url": "", "course_id": "invalid", "assignment_id": "invalid"},
+    )
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now,
+    ).dispatch_pending_once()
+    invalid = await _load_request(sqlalchemy_session_maker, invalid_request.id)
+    assert invalid.status is IntegrationRequestStatus.FAILED
+    assert invalid.attempts == 0
+    assert storage.calls == []
+
+
+@pytest.mark.asyncio
+async def test_failed_atomic_claim_does_not_call_http(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = await _add_request(sqlalchemy_session_maker)
+    storage = ScriptedMaterialsStorage()
+
+    async def fail_claim(
+        repository: IntegrationRequestRepository,
+        request_id: UUID,
+        *,
+        now: datetime,
+        lease_until: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> IntegrationRequestDTO | None:
+        return None
+
+    monkeypatch.setattr(
+        IntegrationRequestRepository, "claim_for_processing", fail_claim
+    )
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=datetime.now(UTC),
+    ).dispatch_pending_once()
+
+    persisted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert storage.calls == []
+    assert persisted.status is IntegrationRequestStatus.PENDING
+    assert persisted.attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_bounds_concurrent_operations_and_stops_cleanly(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    for _ in range(5):
+        await _add_request(sqlalchemy_session_maker)
+
+    storage = ScriptedMaterialsStorage()
+    active = 0
+    peak_active = 0
+    release_calls = asyncio.Event()
+
+    def track_call() -> None:
+        nonlocal active, peak_active
+        active += 1
+        peak_active = max(peak_active, active)
+        if active == 2:
+            release_calls.set()
+
+    async def block_call(
+        source_url: str,
+        course_id: UUID,
+        assignment_id: UUID,
+        idempotency_key: str,
+    ) -> MaterialsImportReceipt:
+        nonlocal active
+        storage.calls.append((source_url, course_id, assignment_id, idempotency_key))
+        track_call()
+        await release_calls.wait()
+        active -= 1
+        return MaterialsImportReceipt(id="job", status="processing")
+
+    # Replace the scripted method with a bounded concurrent operation.
+    storage.import_materials = block_call  # type: ignore[method-assign]
+    dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=datetime.now(UTC),
+        max_concurrency=2,
+    )
+
+    await dispatcher.dispatch_pending_once()
+    assert peak_active == 2
+    assert len(storage.calls) == 2
+
+    polling_dispatcher = IntegrationRequestDispatcher(
+        unit_of_work_factory=_uow_factory(sqlalchemy_session_maker),
+        handlers={},
+        poll_interval=0.01,
+        batch_size=1,
+        max_attempts=1,
+        base_delay=1,
+        max_delay=2,
+        jitter_ratio=0,
+        processing_lease_seconds=30,
+        clock=lambda: datetime.now(UTC),
+        random_uniform=lambda low, high: 0,
+    )
+    await polling_dispatcher.start()
+    await asyncio.sleep(0.03)
+    assert polling_dispatcher.is_running
+    await polling_dispatcher.stop()
+    assert not polling_dispatcher.is_running
+
+
+def test_retry_delay_uses_relative_jitter_and_is_capped() -> None:
+    assert (
+        calculate_retry_delay(
+            1,
+            base_delay=2,
+            max_delay=10,
+            jitter_ratio=0,
+            random_uniform=lambda low, high: high,
+        )
+        == 2
+    )
+    assert (
+        calculate_retry_delay(
+            1,
+            base_delay=2,
+            max_delay=10,
+            jitter_ratio=0.2,
+            random_uniform=lambda low, high: high,
+        )
+        == 2.4
+    )
+    assert (
+        calculate_retry_delay(
+            1,
+            base_delay=2,
+            max_delay=10,
+            jitter_ratio=0.2,
+            random_uniform=lambda low, high: low,
+        )
+        == 1.6
+    )
+    assert (
+        calculate_retry_delay(
+            2,
+            base_delay=2,
+            max_delay=10,
+            jitter_ratio=0.2,
+            random_uniform=lambda low, high: high,
+        )
+        == 4.8
+    )
+    assert (
+        calculate_retry_delay(
+            1,
+            base_delay=0.1,
+            max_delay=10,
+            jitter_ratio=1,
+            random_uniform=lambda low, high: low,
+        )
+        == 0
+    )
+    assert (
+        calculate_retry_delay(
+            8,
+            base_delay=2,
+            max_delay=10,
+            jitter_ratio=0.2,
+            random_uniform=lambda low, high: high,
+        )
+        == 10
+    )
+
+    retry_after = datetime.now(UTC) + timedelta(seconds=60)
+    scheduled = calculate_retry_at(
+        datetime.now(UTC),
+        1,
+        base_delay=1,
+        max_delay=10,
+        jitter_ratio=0.2,
+        retry_after_at=retry_after,
+        random_uniform=lambda low, high: low,
+    )
+    assert scheduled >= retry_after
+
+
+def test_retry_jitter_ratio_setting_is_bounded() -> None:
+    defaults = Settings(app=AppSettings(), database_url="sqlite+aiosqlite://")
+    assert defaults.integration_requests_retry_jitter_ratio == 0.2
+
+    for ratio in (0, 1):
+        settings = Settings(
+            app=AppSettings(),
+            database_url="sqlite+aiosqlite://",
+            integration_requests_retry_jitter_ratio=ratio,
+        )
+        assert settings.integration_requests_retry_jitter_ratio == ratio
+
+    for invalid_ratio in (-0.01, 1.01):
+        with pytest.raises(ValidationError):
+            Settings(
+                app=AppSettings(),
+                database_url="sqlite+aiosqlite://",
+                integration_requests_retry_jitter_ratio=invalid_ratio,
+            )

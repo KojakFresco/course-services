@@ -66,9 +66,8 @@ class InMemoryUnitOfWork:
 
     async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
         try:
-            if exc_type is not None:
-                if self._store_snapshot is not None:
-                    self._store.restore(self._store_snapshot)
+            if exc_type is not None and self._store_snapshot is not None:
+                self._store.restore(self._store_snapshot)
         finally:
             self._store_snapshot = None
             self._lock.release()

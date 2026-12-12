@@ -1,3 +1,6 @@
+from course_service.application.models.integration_requests import (
+    IntegrationRequestStatus,
+)
 from course_service.infrastructure.persistence.sqlalchemy.models.assignments import (
     AssignmentModel,
 )
@@ -6,6 +9,9 @@ from course_service.infrastructure.persistence.sqlalchemy.models.courses import 
 )
 from course_service.infrastructure.persistence.sqlalchemy.models.idempotency import (
     IdempotencyModel,
+)
+from course_service.infrastructure.persistence.sqlalchemy.models.integration_requests import (
+    IntegrationRequestModel,
 )
 from course_service.infrastructure.persistence.sqlalchemy.models.outbox import (
     OutboxModel,
@@ -21,6 +27,8 @@ __all__ = [
     "AssignmentModel",
     "CourseModel",
     "IdempotencyModel",
+    "IntegrationRequestModel",
+    "IntegrationRequestStatus",
     "OutboxModel",
     "ReviewModel",
     "SubmissionModel",

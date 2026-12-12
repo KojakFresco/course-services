@@ -1,6 +1,7 @@
 import functools
-from typing import final
+from typing import Self, final
 
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +20,20 @@ class Settings(BaseSettings):
     app: AppSettings
     database_url: str
     max_page_size: int = 100
+    materials_storage_base_url: str = "http://materials-storage:8000"
+    materials_storage_bearer_token: SecretStr = SecretStr("")
+    materials_storage_connect_timeout: float = Field(default=2.0, gt=0)
+    materials_storage_sock_read_timeout: float = Field(default=5.0, gt=0)
+    materials_storage_total_timeout: float = Field(default=8.0, gt=0)
+    materials_storage_connection_limit: int = Field(default=100, ge=1)
+    materials_storage_connection_limit_per_host: int = Field(default=20, ge=0)
+    integration_requests_poll_interval_seconds: float = Field(default=1.0, gt=0)
+    integration_requests_max_concurrency: int = Field(default=10, ge=1)
+    integration_requests_max_attempts: int = Field(default=5, ge=1)
+    integration_requests_retry_base_delay_seconds: float = Field(default=1.0, gt=0)
+    integration_requests_retry_max_delay_seconds: float = Field(default=60.0, gt=0)
+    integration_requests_retry_jitter_ratio: float = Field(default=0.2, ge=0, le=1)
+    integration_requests_processing_lease_seconds: float = Field(default=30.0, gt=0)
 
     model_config = SettingsConfigDict(
         extra="allow",
@@ -26,6 +41,22 @@ class Settings(BaseSettings):
         env_nested_delimiter="__",
         env_file_encoding="utf-8",
     )
+
+    @model_validator(mode="after")
+    def validate_integration_request_settings(self) -> Self:
+        if (
+            self.integration_requests_retry_max_delay_seconds
+            < self.integration_requests_retry_base_delay_seconds
+        ):
+            raise ValueError("retry max delay must be at least the base delay")
+        if (
+            self.integration_requests_processing_lease_seconds
+            <= self.materials_storage_total_timeout
+        ):
+            raise ValueError(
+                "integration request lease must exceed Materials Storage total timeout"
+            )
+        return self
 
 
 @functools.lru_cache

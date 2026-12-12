@@ -6,8 +6,12 @@ from uuid import UUID, uuid4
 import pytest
 
 from course_service.application.models.commands import SubmissionCreateData
+from course_service.application.models.integration_requests import IntegrationRequestDTO
 from course_service.application.models.pagination import Page
-from course_service.application.ports import OutboxMessage
+from course_service.application.ports import (
+    IntegrationRequestRepositoryPort,
+    OutboxMessage,
+)
 from course_service.application.services.idempotency import IdempotencyService
 from course_service.application.services.submissions import SubmissionService
 from course_service.domain.entities import (
@@ -133,6 +137,59 @@ class FakeOutbox:
         return None
 
 
+class FakeIntegrationRequests:
+    async def add(
+        self, service: str, operation: str, payload: dict[str, object]
+    ) -> IntegrationRequestDTO:
+        raise NotImplementedError
+
+    async def get_pending(
+        self, *, now: datetime | None = None, limit: int = 100
+    ) -> list[IntegrationRequestDTO]:
+        raise NotImplementedError
+
+    async def get_by_id(self, request_id: UUID) -> IntegrationRequestDTO | None:
+        raise NotImplementedError
+
+    async def claim_for_processing(
+        self,
+        request_id: UUID,
+        *,
+        now: datetime,
+        lease_until: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> IntegrationRequestDTO | None:
+        raise NotImplementedError
+
+    async def mark_accepted(self, request_id: UUID, *, lease_until: datetime) -> bool:
+        raise NotImplementedError
+
+    async def mark_retry(
+        self,
+        request_id: UUID,
+        *,
+        lease_until: datetime,
+        next_retry_at: datetime,
+        last_error: str,
+    ) -> bool:
+        raise NotImplementedError
+
+    async def mark_failed(
+        self, request_id: UUID, *, lease_until: datetime, last_error: str
+    ) -> bool:
+        raise NotImplementedError
+
+    async def mark_failed_before_attempt(
+        self,
+        request_id: UUID,
+        *,
+        last_error: str,
+        now: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> bool:
+        raise NotImplementedError
+
+
 class FakeUnitOfWork:
     def __init__(self, assignment: Assignment) -> None:
         self.courses = FakeCourses()
@@ -141,6 +198,9 @@ class FakeUnitOfWork:
         self.reviews = FakeReviews()
         self.idempotency = FakeIdempotencyRepository()
         self.outbox = FakeOutbox()
+        self.integration_requests: IntegrationRequestRepositoryPort = (
+            FakeIntegrationRequests()
+        )
 
     async def __aenter__(self) -> Self:
         return self

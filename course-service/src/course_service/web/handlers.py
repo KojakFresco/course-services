@@ -85,11 +85,13 @@ async def unexpected_exception_handler(
 
 
 async def application_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    if isinstance(exc, CourseNotFoundError):
-        status = 404
-    elif isinstance(exc, AssignmentNotFoundError):
-        status = 404
-    elif isinstance(exc, SubmissionNotFoundError | ReviewNotFoundError):
+    if isinstance(
+        exc,
+        CourseNotFoundError
+        | AssignmentNotFoundError
+        | SubmissionNotFoundError
+        | ReviewNotFoundError,
+    ):
         status = 404
     elif isinstance(
         exc, SubmissionAttemptsLimitExceededError | ReviewAlreadyExistsError
