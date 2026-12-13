@@ -12,7 +12,7 @@ from course_service.application.models.commands import (
 from course_service.application.models.pagination import Page
 from course_service.application.ports import UnitOfWorkPort
 from course_service.application.services.idempotency import IdempotencyService
-from course_service.domain.entities import Assignment
+from course_service.domain.entities import Assignment, MaterialsProcessingStatus
 
 
 class AssignmentService:
@@ -31,14 +31,29 @@ class AssignmentService:
 
             async def create_assignment() -> Assignment:
                 now = datetime.now(UTC)
-                return await uow.assignments.create(
-                    Assignment(
-                        id=uuid4(),
-                        created_at=now,
-                        updated_at=now,
-                        **body.model_dump(),
-                    )
+                assignment = Assignment(
+                    id=uuid4(),
+                    created_at=now,
+                    updated_at=now,
+                    material_processing_status=(
+                        MaterialsProcessingStatus.PENDING
+                        if body.materials_url is not None
+                        else None
+                    ),
+                    **body.model_dump(),
                 )
+                created = await uow.assignments.create(assignment)
+                if assignment.materials_url is not None:
+                    await uow.integration_requests.add(
+                        "materials_storage",
+                        "import_materials",
+                        {
+                            "url": str(assignment.materials_url),
+                            "course_id": str(assignment.course_id),
+                            "assignment_id": str(assignment.id),
+                        },
+                    )
+                return created
 
             return await self._idempotency.execute(
                 uow=uow,

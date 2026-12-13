@@ -13,7 +13,11 @@ from course_service.application.message_contracts import (
 from course_service.application.models.commands import SubmissionCreateData
 from course_service.application.ports import UnitOfWorkPort
 from course_service.application.services.idempotency import IdempotencyService
-from course_service.domain.entities import Submission, SubmissionStatus
+from course_service.domain.entities import (
+    ArtifactsProcessingStatus,
+    Submission,
+    SubmissionStatus,
+)
 
 
 class SubmissionService:
@@ -48,6 +52,7 @@ class SubmissionService:
                         submitted_at=datetime.now(UTC),
                         repository_url=body.repository_url,
                         status=SubmissionStatus.SUBMITTED,
+                        artifacts_processing_status=ArtifactsProcessingStatus.PENDING,
                     )
                 )
                 payload: dict[str, object] = {

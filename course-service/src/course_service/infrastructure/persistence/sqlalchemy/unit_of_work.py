@@ -10,6 +10,7 @@ from course_service.application.ports import (
     IdempotencyRepositoryPort,
     IntegrationRequestRepositoryPort,
     OutboxPort,
+    ProcessedWebhookRepositoryPort,
     ReviewRepositoryPort,
     SubmissionRepositoryPort,
     UnitOfWorkPort,
@@ -19,6 +20,7 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories import (
     CourseRepository,
     IdempotencyRepository,
     IntegrationRequestRepository,
+    ProcessedWebhookRepository,
     ReviewRepository,
     SubmissionRepository,
 )
@@ -39,6 +41,7 @@ class UnitOfWork(UnitOfWorkPort):
         self._idempotency = IdempotencyRepository(session)
         self._outbox = OutboxRepository(session)
         self._integration_requests = IntegrationRequestRepository(session)
+        self._processed_webhooks = ProcessedWebhookRepository(session)
         self._transaction: AsyncSessionTransaction | None = None
         self._started = False
 
@@ -69,6 +72,10 @@ class UnitOfWork(UnitOfWorkPort):
     @property
     def integration_requests(self) -> IntegrationRequestRepositoryPort:
         return self._integration_requests
+
+    @property
+    def processed_webhooks(self) -> ProcessedWebhookRepositoryPort:
+        return self._processed_webhooks
 
     async def __aenter__(self) -> Self:
         if self._started:

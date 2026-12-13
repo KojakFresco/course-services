@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     max_page_size: int = 100
     materials_storage_base_url: str = "http://materials-storage:8000"
     materials_storage_bearer_token: SecretStr = SecretStr("")
+    materials_storage_webhook_secret: SecretStr = SecretStr("")
+    artifacts_storage_webhook_secret: SecretStr = SecretStr("")
+    webhook_timestamp_tolerance_seconds: int = Field(default=300, ge=0)
     materials_storage_connect_timeout: float = Field(default=2.0, gt=0)
     materials_storage_sock_read_timeout: float = Field(default=5.0, gt=0)
     materials_storage_total_timeout: float = Field(default=8.0, gt=0)

@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import AnyUrl, AwareDatetime, Field
 
-from course_service.domain.entities import SubmissionStatus
+from course_service.domain.entities import ArtifactsProcessingStatus, SubmissionStatus
 from course_service.web.schemas.base_schemas import BaseSchemaModel
 
 
@@ -53,6 +53,8 @@ class Submission(BaseSchemaModel):
             examples=["https://storage.university.com/artifacts/lab2/student1.zip"],
         ),
     ] = None
+    artifacts_processing_status: ArtifactsProcessingStatus | None = None
+    artifacts_processing_error: str | None = None
 
 
 class Artifact(BaseSchemaModel):

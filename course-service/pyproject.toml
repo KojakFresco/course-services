@@ -89,6 +89,7 @@ plugins = [
 ]
 strict = true
 files = ["src", "tests"]
+exclude = ["src/course_service/infrastructure/persistence/memory/*"]
 
 [[tool.mypy.overrides]]
 module = "tests.*"

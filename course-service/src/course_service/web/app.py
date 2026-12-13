@@ -3,6 +3,7 @@ from typing import TypedDict, Unpack
 
 from fastapi import APIRouter, FastAPI
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Lifespan
 
@@ -15,11 +16,13 @@ from course_service.application.errors import (
     ReviewNotFoundError,
     SubmissionAttemptsLimitExceededError,
     SubmissionNotFoundError,
+    WebhookResultNotApplicableError,
 )
 from course_service.bootstrap.application_factory import ApplicationFactory
 from course_service.core.config import Settings
 from course_service.web.handlers import (
     application_error_handler,
+    database_exception_handler,
     http_exception_handler,
     unexpected_exception_handler,
     validation_exception_handler,
@@ -54,6 +57,7 @@ def create_app(
         RequestValidationError,
         validation_exception_handler,
     )
+    app.add_exception_handler(SQLAlchemyError, database_exception_handler)
     app.add_exception_handler(
         Exception,
         unexpected_exception_handler,
@@ -67,6 +71,7 @@ def create_app(
         AutomaticReviewReadOnlyError,
         SubmissionAttemptsLimitExceededError,
         ApplicationNotConfiguredError,
+        WebhookResultNotApplicableError,
     ):
         app.add_exception_handler(application_error, application_error_handler)
 

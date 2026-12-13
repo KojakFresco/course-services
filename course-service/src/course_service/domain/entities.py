@@ -23,6 +23,20 @@ class SubmissionStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class MaterialsProcessingStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class ArtifactsProcessingStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
 class ReviewType(StrEnum):
     AUTO = "auto"
     MANUAL = "manual"
@@ -52,6 +66,9 @@ class Assignment(DomainEntity):
     date_start: date
     date_end: date
     materials_url: AnyUrl | None = None
+    material_storage_url: AnyUrl | None = None
+    material_processing_status: MaterialsProcessingStatus | None = None
+    material_processing_error: str | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -64,6 +81,8 @@ class Submission(DomainEntity):
     repository_url: AnyUrl
     status: SubmissionStatus
     artifacts_url: AnyUrl | None = None
+    artifacts_processing_status: ArtifactsProcessingStatus | None = None
+    artifacts_processing_error: str | None = None
     review_id: UUID | None = None
     auto_review_id: UUID | None = None
 

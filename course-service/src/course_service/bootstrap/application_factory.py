@@ -18,6 +18,7 @@ from course_service.application.services.integration_request_handlers import (
 )
 from course_service.application.services.reviews import ReviewService
 from course_service.application.services.submissions import SubmissionService
+from course_service.application.services.webhook_events import WebhookEventService
 from course_service.core.config import Settings
 from course_service.infrastructure.http.materials_storage import (
     MaterialsStorageHttpClient,
@@ -37,10 +38,12 @@ class RequestServices:
     assignment: AssignmentService
     submission: SubmissionService
     review: ReviewService
+    webhook_events: WebhookEventService
 
 
 class ApplicationFactory:
     def __init__(self, *, settings: Settings) -> None:
+        self.settings = settings
         self.database = Database(settings.database_url)
         self.materials_storage = MaterialsStorageHttpClient(
             base_url=settings.materials_storage_base_url,
@@ -124,4 +127,5 @@ class ApplicationFactory:
             assignment=AssignmentService(uow, idempotency),
             submission=SubmissionService(uow, idempotency),
             review=ReviewService(uow, idempotency),
+            webhook_events=WebhookEventService(uow),
         )

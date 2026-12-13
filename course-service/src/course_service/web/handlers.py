@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from course_service.application.errors import (
@@ -13,6 +14,7 @@ from course_service.application.errors import (
     ReviewNotFoundError,
     SubmissionAttemptsLimitExceededError,
     SubmissionNotFoundError,
+    WebhookResultNotApplicableError,
 )
 
 
@@ -84,6 +86,17 @@ async def unexpected_exception_handler(
     )
 
 
+async def database_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, SQLAlchemyError):
+        raise TypeError("Expected SQLAlchemyError")
+    return error_response(
+        request,
+        code="DATABASE_UNAVAILABLE",
+        message="Service temporarily unavailable",
+        status=503,
+    )
+
+
 async def application_error_handler(request: Request, exc: Exception) -> JSONResponse:
     if isinstance(
         exc,
@@ -94,7 +107,10 @@ async def application_error_handler(request: Request, exc: Exception) -> JSONRes
     ):
         status = 404
     elif isinstance(
-        exc, SubmissionAttemptsLimitExceededError | ReviewAlreadyExistsError
+        exc,
+        SubmissionAttemptsLimitExceededError
+        | ReviewAlreadyExistsError
+        | WebhookResultNotApplicableError,
     ):
         status = 409
     elif isinstance(exc, AutomaticReviewReadOnlyError):

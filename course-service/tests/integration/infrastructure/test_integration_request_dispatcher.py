@@ -32,6 +32,13 @@ from course_service.application.services.integration_request_handlers import (
     MaterialsStorageImportHandler,
 )
 from course_service.core.config import AppSettings, Settings
+from course_service.domain import CourseStatus, MaterialsProcessingStatus
+from course_service.infrastructure.persistence.sqlalchemy.models.assignments import (
+    AssignmentModel,
+)
+from course_service.infrastructure.persistence.sqlalchemy.models.courses import (
+    CourseModel,
+)
 from course_service.infrastructure.persistence.sqlalchemy.models.integration_requests import (
     IntegrationRequestModel,
 )
@@ -194,6 +201,116 @@ async def test_dispatch_sends_once_and_accepts_outside_database_transaction(
     assert persisted.attempts == 1
     assert persisted.processing_lease_until is None
     assert active_transactions == [0]
+
+
+@pytest.mark.asyncio
+async def test_material_processing_status_tracks_retry_acceptance_and_failure(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    course_id = uuid4()
+    assignment_id = uuid4()
+    async with sqlalchemy_session_maker() as session:
+        session.add(
+            CourseModel(
+                id=course_id,
+                title="Materials status course",
+                description="A course for testing material status transitions.",
+                teacher_id=uuid4(),
+                status=CourseStatus.ACTIVE,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.add(
+            AssignmentModel(
+                id=assignment_id,
+                course_id=course_id,
+                title="Materials status assignment",
+                description="An assignment with a queued material import.",
+                attempts_limit=2,
+                date_start=now.date(),
+                date_end=now.date(),
+                materials_url="https://example.test/materials.zip",
+                material_processing_status=MaterialsProcessingStatus.PENDING,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+
+    request = await _add_request(
+        sqlalchemy_session_maker,
+        payload={
+            "url": "https://example.test/materials.zip",
+            "course_id": str(course_id),
+            "assignment_id": str(assignment_id),
+        },
+    )
+    storage = ScriptedMaterialsStorage()
+    storage.outcomes = [RetryableIntegrationRequestError("temporary"), None]
+    first_dispatcher = _dispatcher(sqlalchemy_session_maker, storage, now=now)
+
+    await first_dispatcher.dispatch_pending_once()
+    async with sqlalchemy_session_maker() as session:
+        assignment = await session.get(AssignmentModel, assignment_id)
+    assert assignment is not None
+    assert assignment.material_processing_status is MaterialsProcessingStatus.PENDING
+
+    retrying = await _load_request(sqlalchemy_session_maker, request.id)
+    assert retrying.next_retry_at is not None
+    second_dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=retrying.next_retry_at + timedelta(seconds=1),
+    )
+    await second_dispatcher.dispatch_pending_once()
+    async with sqlalchemy_session_maker() as session:
+        assignment = await session.get(AssignmentModel, assignment_id)
+    assert assignment is not None
+    assert assignment.material_processing_status is MaterialsProcessingStatus.PROCESSING
+
+    failed_assignment_id = uuid4()
+    async with sqlalchemy_session_maker() as session:
+        session.add(
+            AssignmentModel(
+                id=failed_assignment_id,
+                course_id=course_id,
+                title="Rejected materials assignment",
+                description="An assignment whose import is permanently rejected.",
+                attempts_limit=2,
+                date_start=now.date(),
+                date_end=now.date(),
+                materials_url="https://example.test/invalid.zip",
+                material_processing_status=MaterialsProcessingStatus.PENDING,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+    await _add_request(
+        sqlalchemy_session_maker,
+        payload={
+            "url": "https://example.test/invalid.zip",
+            "course_id": str(course_id),
+            "assignment_id": str(failed_assignment_id),
+        },
+    )
+    rejected_storage = ScriptedMaterialsStorage()
+    rejected_storage.outcomes = [
+        PermanentIntegrationRequestError("unsupported file", status_code=400)
+    ]
+    rejected_dispatcher = _dispatcher(
+        sqlalchemy_session_maker, rejected_storage, now=now
+    )
+    await rejected_dispatcher.dispatch_pending_once()
+    async with sqlalchemy_session_maker() as session:
+        failed_assignment = await session.get(AssignmentModel, failed_assignment_id)
+    assert failed_assignment is not None
+    assert (
+        failed_assignment.material_processing_status is MaterialsProcessingStatus.FAILED
+    )
+    assert failed_assignment.material_processing_error == "unsupported file"
 
 
 @pytest.mark.asyncio

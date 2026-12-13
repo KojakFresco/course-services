@@ -15,8 +15,10 @@ from course_service.application.models.integration_requests import (
 from course_service.application.models.materials import MaterialsImportReceipt
 from course_service.application.models.pagination import Page
 from course_service.domain.entities import (
+    ArtifactsProcessingStatus,
     Assignment,
     Course,
+    MaterialsProcessingStatus,
     Review,
     ReviewType,
     Submission,
@@ -48,6 +50,15 @@ class AssignmentRepositoryPort(Protocol):
 
     async def delete(self, assignment_id: UUID) -> bool: ...
 
+    async def record_materials_processing_result(
+        self,
+        assignment_id: UUID,
+        *,
+        status: MaterialsProcessingStatus,
+        material_storage_url: str | None,
+        error: str | None,
+    ) -> bool: ...
+
 
 @runtime_checkable
 class SubmissionRepositoryPort(Protocol):
@@ -60,6 +71,15 @@ class SubmissionRepositoryPort(Protocol):
     async def count_for_assignment_and_student(
         self, assignment_id: UUID, student_id: UUID
     ) -> int: ...
+
+    async def record_artifacts_processing_result(
+        self,
+        submission_id: UUID,
+        *,
+        status: ArtifactsProcessingStatus,
+        artifacts_url: str | None,
+        error: str | None,
+    ) -> bool: ...
 
 
 @runtime_checkable
@@ -169,6 +189,13 @@ class IntegrationRequestRepositoryPort(Protocol):
 
 
 @runtime_checkable
+class ProcessedWebhookRepositoryPort(Protocol):
+    async def add_if_new(
+        self, event_id: UUID, source: str, event_type: str
+    ) -> bool: ...
+
+
+@runtime_checkable
 class IntegrationRequestHandlerPort(Protocol):
     def prepare(
         self, request: IntegrationRequestDTO
@@ -212,6 +239,9 @@ class UnitOfWorkPort(Protocol):
 
     @property
     def integration_requests(self) -> IntegrationRequestRepositoryPort: ...
+
+    @property
+    def processed_webhooks(self) -> ProcessedWebhookRepositoryPort: ...
 
     async def __aenter__(self) -> Self: ...
 

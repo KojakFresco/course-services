@@ -5,6 +5,7 @@ import random
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from course_service.application.errors import (
     PermanentIntegrationRequestError,
@@ -17,6 +18,7 @@ from course_service.application.ports import (
 )
 from course_service.application.services.bulkhead import BulkheadRegistry
 from course_service.application.services.circuit_breaker import CircuitBreakerRegistry
+from course_service.domain import MaterialsProcessingStatus
 
 logger = logging.getLogger(__name__)
 
@@ -278,9 +280,16 @@ class IntegrationRequestDispatcher:
             return
         if outcome == "accepted":
             async with self._unit_of_work_factory() as uow:
-                await uow.integration_requests.mark_accepted(
+                accepted = await uow.integration_requests.mark_accepted(
                     request.id, lease_until=claimed_lease
                 )
+                if accepted:
+                    await self._set_materials_status(
+                        uow,
+                        claimed_request,
+                        MaterialsProcessingStatus.PROCESSING,
+                        error=None,
+                    )
         elif outcome == "permanent":
             await self._mark_failed(claimed_request, claimed_lease, last_error or "")
         elif outcome == "retryable":
@@ -327,11 +336,18 @@ class IntegrationRequestDispatcher:
         last_error: str,
     ) -> None:
         async with self._unit_of_work_factory() as uow:
-            await uow.integration_requests.mark_failed(
+            failed = await uow.integration_requests.mark_failed(
                 request.id,
                 lease_until=lease_until,
                 last_error=last_error,
             )
+            if failed:
+                await self._set_materials_status(
+                    uow,
+                    request,
+                    MaterialsProcessingStatus.FAILED,
+                    error=last_error,
+                )
 
     async def _fail_before_attempt(
         self,
@@ -339,9 +355,43 @@ class IntegrationRequestDispatcher:
         last_error: str,
     ) -> None:
         async with self._unit_of_work_factory() as uow:
-            await uow.integration_requests.mark_failed_before_attempt(
+            failed = await uow.integration_requests.mark_failed_before_attempt(
                 request.id,
                 last_error=last_error,
                 now=self._clock(),
                 expected_lease_until=request.processing_lease_until,
             )
+            if failed:
+                await self._set_materials_status(
+                    uow,
+                    request,
+                    MaterialsProcessingStatus.FAILED,
+                    error=last_error,
+                )
+
+    @staticmethod
+    async def _set_materials_status(
+        uow: UnitOfWorkPort,
+        request: IntegrationRequestDTO,
+        status: MaterialsProcessingStatus,
+        *,
+        error: str | None,
+    ) -> None:
+        if (
+            request.service != "materials_storage"
+            or request.operation != "import_materials"
+        ):
+            return
+        raw_assignment_id = request.payload.get("assignment_id")
+        if not isinstance(raw_assignment_id, str):
+            return
+        try:
+            assignment_id = UUID(raw_assignment_id)
+        except ValueError:
+            return
+        await uow.assignments.record_materials_processing_result(
+            assignment_id,
+            status=status,
+            material_storage_url=None,
+            error=error,
+        )

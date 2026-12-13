@@ -1,11 +1,11 @@
 from uuid import UUID
 
 from pydantic import AnyUrl
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from course_service.domain import ReviewType, Submission
+from course_service.domain import ArtifactsProcessingStatus, ReviewType, Submission
 from course_service.infrastructure.persistence.sqlalchemy.models.submissions import (
     SubmissionModel,
 )
@@ -30,6 +30,8 @@ class SubmissionRepository:
             artifacts_url=AnyUrl(submission_model.artifacts_url)
             if submission_model.artifacts_url
             else None,
+            artifacts_processing_status=submission_model.artifacts_processing_status,
+            artifacts_processing_error=submission_model.artifacts_processing_error,
             review_id=next(
                 (
                     review.id
@@ -70,6 +72,8 @@ class SubmissionRepository:
             artifacts_url=str(submission.artifacts_url)
             if submission.artifacts_url
             else None,
+            artifacts_processing_status=submission.artifacts_processing_status,
+            artifacts_processing_error=submission.artifacts_processing_error,
         )
         self._session.add(submission_model)
         return submission
@@ -95,3 +99,33 @@ class SubmissionRepository:
         )
         result = await self._session.execute(query)
         return result.scalar_one()
+
+    async def record_artifacts_processing_result(
+        self,
+        submission_id: UUID,
+        *,
+        status: ArtifactsProcessingStatus,
+        artifacts_url: str | None,
+        error: str | None,
+    ) -> bool:
+        values: dict[str, object] = {
+            "artifacts_processing_status": status,
+            "artifacts_processing_error": error,
+        }
+        if artifacts_url is not None:
+            values["artifacts_url"] = artifacts_url
+        result = await self._session.execute(
+            update(SubmissionModel)
+            .where(
+                SubmissionModel.id == submission_id,
+                SubmissionModel.artifacts_processing_status.in_(
+                    (
+                        ArtifactsProcessingStatus.PENDING,
+                        ArtifactsProcessingStatus.PROCESSING,
+                    )
+                ),
+            )
+            .values(**values)
+            .returning(SubmissionModel.id)
+        )
+        return result.scalar_one_or_none() is not None

@@ -1,13 +1,14 @@
+from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import AnyUrl
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_service.application.errors import AssignmentNotFoundError
 from course_service.application.models.pagination import Page
 from course_service.application.ports import AssignmentRepositoryPort
-from course_service.domain.entities import Assignment
+from course_service.domain.entities import Assignment, MaterialsProcessingStatus
 from course_service.infrastructure.persistence.sqlalchemy.models.assignments import (
     AssignmentModel,
 )
@@ -35,6 +36,13 @@ class AssignmentRepository(AssignmentRepositoryPort):
                 if assignment_model.materials_url
                 else None
             ),
+            material_storage_url=(
+                AnyUrl(assignment_model.material_storage_url)
+                if assignment_model.material_storage_url
+                else None
+            ),
+            material_processing_status=assignment_model.material_processing_status,
+            material_processing_error=assignment_model.material_processing_error,
             created_at=_as_aware(assignment_model.created_at),
             updated_at=_as_aware(assignment_model.updated_at),
         )
@@ -52,6 +60,17 @@ class AssignmentRepository(AssignmentRepositoryPort):
         assignment_model.date_end = assignment.date_end
         assignment_model.materials_url = (
             str(assignment.materials_url) if assignment.materials_url else None
+        )
+        assignment_model.material_storage_url = (
+            str(assignment.material_storage_url)
+            if assignment.material_storage_url
+            else None
+        )
+        assignment_model.material_processing_status = (
+            assignment.material_processing_status
+        )
+        assignment_model.material_processing_error = (
+            assignment.material_processing_error
         )
         assignment_model.created_at = assignment.created_at
         assignment_model.updated_at = assignment.updated_at
@@ -92,6 +111,13 @@ class AssignmentRepository(AssignmentRepositoryPort):
             materials_url=(
                 str(assignment.materials_url) if assignment.materials_url else None
             ),
+            material_storage_url=(
+                str(assignment.material_storage_url)
+                if assignment.material_storage_url
+                else None
+            ),
+            material_processing_status=assignment.material_processing_status,
+            material_processing_error=assignment.material_processing_error,
             created_at=assignment.created_at,
             updated_at=assignment.updated_at,
         )
@@ -111,3 +137,34 @@ class AssignmentRepository(AssignmentRepositoryPort):
             return False
         await self._session.delete(assignment_model)
         return True
+
+    async def record_materials_processing_result(
+        self,
+        assignment_id: UUID,
+        *,
+        status: MaterialsProcessingStatus,
+        material_storage_url: str | None,
+        error: str | None,
+    ) -> bool:
+        values: dict[str, object] = {
+            "material_processing_status": status,
+            "material_processing_error": error,
+            "updated_at": datetime.now(UTC),
+        }
+        if material_storage_url is not None:
+            values["material_storage_url"] = material_storage_url
+        result = await self._session.execute(
+            update(AssignmentModel)
+            .where(
+                AssignmentModel.id == assignment_id,
+                AssignmentModel.material_processing_status.in_(
+                    (
+                        MaterialsProcessingStatus.PENDING,
+                        MaterialsProcessingStatus.PROCESSING,
+                    )
+                ),
+            )
+            .values(**values)
+            .returning(AssignmentModel.id)
+        )
+        return result.scalar_one_or_none() is not None

@@ -10,6 +10,9 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories.idempoten
 from course_service.infrastructure.persistence.sqlalchemy.repositories.integration_requests import (
     IntegrationRequestRepository,
 )
+from course_service.infrastructure.persistence.sqlalchemy.repositories.processed_webhooks import (
+    ProcessedWebhookRepository,
+)
 from course_service.infrastructure.persistence.sqlalchemy.repositories.reviews import (
     ReviewRepository,
 )
@@ -22,6 +25,7 @@ __all__ = [
     "CourseRepository",
     "IdempotencyRepository",
     "IntegrationRequestRepository",
+    "ProcessedWebhookRepository",
     "ReviewRepository",
     "SubmissionRepository",
 ]

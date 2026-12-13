@@ -13,6 +13,10 @@ class SubmissionNotFoundError(Exception):
     """The requested submission does not exist."""
 
 
+class WebhookResultNotApplicableError(Exception):
+    """The webhook operation is not pending or processing for this entity."""
+
+
 class ReviewNotFoundError(Exception):
     """The requested review does not exist."""
 

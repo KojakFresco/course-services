@@ -16,6 +16,9 @@ from course_service.infrastructure.persistence.sqlalchemy.models.integration_req
 from course_service.infrastructure.persistence.sqlalchemy.models.outbox import (
     OutboxModel,
 )
+from course_service.infrastructure.persistence.sqlalchemy.models.processed_webhooks import (
+    ProcessedWebhookModel,
+)
 from course_service.infrastructure.persistence.sqlalchemy.models.reviews import (
     ReviewModel,
 )
@@ -30,6 +33,7 @@ __all__ = [
     "IntegrationRequestModel",
     "IntegrationRequestStatus",
     "OutboxModel",
+    "ProcessedWebhookModel",
     "ReviewModel",
     "SubmissionModel",
 ]

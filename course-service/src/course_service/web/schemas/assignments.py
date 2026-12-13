@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import AnyUrl, AwareDatetime, Field
 
+from course_service.domain import MaterialsProcessingStatus
 from course_service.web.schemas.base_schemas import BaseSchemaModel, Pagination
 
 
@@ -62,6 +63,9 @@ class Assignment(AssignmentCreate):
     id: Annotated[UUID, Field(examples=["55555555-5555-5555-5555-555555555555"])]
     created_at: Annotated[AwareDatetime, Field(examples=["2026-09-01T00:00:00Z"])]
     updated_at: Annotated[AwareDatetime, Field(examples=["2026-09-01T12:30:00Z"])]
+    material_storage_url: AnyUrl | None = None
+    material_processing_status: MaterialsProcessingStatus | None = None
+    material_processing_error: str | None = None
 
 
 class AssignmentsGetResponse(BaseSchemaModel):

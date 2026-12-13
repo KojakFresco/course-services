@@ -8,6 +8,7 @@ from course_service.application.services import CourseService
 from course_service.application.services.assignments import AssignmentService
 from course_service.application.services.reviews import ReviewService
 from course_service.application.services.submissions import SubmissionService
+from course_service.application.services.webhook_events import WebhookEventService
 from course_service.bootstrap.application_factory import (
     ApplicationFactory,
     RequestServices,
@@ -52,3 +53,9 @@ def get_review_service(
     services: Annotated[RequestServices, Depends(get_request_services)],
 ) -> ReviewService:
     return services.review
+
+
+def get_webhook_event_service(
+    services: Annotated[RequestServices, Depends(get_request_services)],
+) -> WebhookEventService:
+    return services.webhook_events

@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from course_service.domain import SubmissionStatus
+from course_service.domain import ArtifactsProcessingStatus, SubmissionStatus
 from course_service.infrastructure.persistence.sqlalchemy.models.base import Base
 
 if TYPE_CHECKING:
@@ -41,6 +41,20 @@ class SubmissionModel(Base):
         nullable=False,
     )
     artifacts_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    artifacts_processing_status: Mapped[ArtifactsProcessingStatus | None] = (
+        mapped_column(
+            Enum(
+                ArtifactsProcessingStatus,
+                name="artifacts_processing_status",
+                native_enum=False,
+                create_constraint=False,
+                length=16,
+                values_callable=lambda enum_type: [item.value for item in enum_type],
+            ),
+            nullable=True,
+        )
+    )
+    artifacts_processing_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     reviews: Mapped[list[ReviewModel]] = relationship(back_populates="submission")
     assignment: Mapped[AssignmentModel] = relationship(back_populates="submissions")

@@ -1,15 +1,21 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from course_service.application.models.commands import AssignmentCreateData
 from course_service.application.models.integration_requests import (
     IntegrationRequestDTO,
     IntegrationRequestStatus,
 )
 from course_service.application.ports import IntegrationRequestRepositoryPort
+from course_service.application.services.assignments import AssignmentService
+from course_service.application.services.idempotency import IdempotencyService
+from course_service.domain import Course, CourseStatus, MaterialsProcessingStatus
+from course_service.infrastructure.persistence.locks import KeyedLockRegistry
 from course_service.infrastructure.persistence.sqlalchemy.models.integration_requests import (
     IntegrationRequestModel,
 )
@@ -19,6 +25,59 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories.integrati
 from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
     UnitOfWork,
 )
+
+
+@pytest.mark.asyncio
+async def test_assignment_with_materials_creates_pending_import_request_atomically(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    course = Course(
+        id=uuid4(),
+        title="Materials integration course",
+        description="A course for testing material import scheduling.",
+        teacher_id=uuid4(),
+        status=CourseStatus.ACTIVE,
+        created_at=now,
+        updated_at=now,
+    )
+    async with sqlalchemy_session_maker() as session, UnitOfWork(session) as uow:
+        await uow.courses.create(course)
+
+    async with sqlalchemy_session_maker() as session:
+        service = AssignmentService(
+            UnitOfWork(session), IdempotencyService(KeyedLockRegistry())
+        )
+        assignment = await service.create(
+            AssignmentCreateData(
+                title="Materials assignment",
+                description="Assignment with materials to be imported.",
+                course_id=course.id,
+                attempts_limit=2,
+                date_start=now.date(),
+                date_end=now.date(),
+                materials_url="https://example.test/materials.zip",
+            ),
+            uuid4(),
+        )
+
+    async with sqlalchemy_session_maker() as session:
+        request = await session.scalar(
+            select(IntegrationRequestModel).where(
+                IntegrationRequestModel.payload["assignment_id"].as_string()
+                == str(assignment.id)
+            )
+        )
+
+    assert assignment.material_processing_status is MaterialsProcessingStatus.PENDING
+    assert request is not None
+    assert request.service == "materials_storage"
+    assert request.operation == "import_materials"
+    assert request.payload == {
+        "url": "https://example.test/materials.zip",
+        "course_id": str(course.id),
+        "assignment_id": str(assignment.id),
+    }
 
 
 @pytest.mark.asyncio

@@ -18,8 +18,10 @@ from course_service.application.ports import (
 from course_service.application.services.idempotency import IdempotencyService
 from course_service.application.services.submissions import SubmissionService
 from course_service.domain.entities import (
+    ArtifactsProcessingStatus,
     Assignment,
     Course,
+    MaterialsProcessingStatus,
     Review,
     ReviewType,
     Submission,
@@ -36,6 +38,16 @@ class FakeAssignments:
 
     async def get(self, assignment_id: UUID) -> Assignment | None:
         return self.assignment if assignment_id == self.assignment.id else None
+
+    async def record_materials_processing_result(
+        self,
+        assignment_id: UUID,
+        *,
+        status: MaterialsProcessingStatus,
+        material_storage_url: str | None,
+        error: str | None,
+    ) -> bool:
+        return assignment_id == self.assignment.id
 
     async def list(self, *, offset: int = 0, limit: int = 10) -> Page[Assignment]:
         return Page(items=[self.assignment], total=1, offset=offset, limit=limit)
@@ -71,6 +83,16 @@ class FakeSubmissions:
             item.assignment_id == assignment_id and item.student_id == student_id
             for item in self.items
         )
+
+    async def record_artifacts_processing_result(
+        self,
+        submission_id: UUID,
+        *,
+        status: ArtifactsProcessingStatus,
+        artifacts_url: str | None,
+        error: str | None,
+    ) -> bool:
+        return any(item.id == submission_id for item in self.items)
 
 
 class FakeCourses:
@@ -206,6 +228,11 @@ class FakeIntegrationRequests:
         raise NotImplementedError
 
 
+class FakeProcessedWebhooks:
+    async def add_if_new(self, event_id: UUID, source: str, event_type: str) -> bool:
+        raise NotImplementedError
+
+
 class FakeUnitOfWork:
     def __init__(self, assignment: Assignment) -> None:
         self.courses = FakeCourses()
@@ -217,6 +244,7 @@ class FakeUnitOfWork:
         self.integration_requests: IntegrationRequestRepositoryPort = (
             FakeIntegrationRequests()
         )
+        self.processed_webhooks = FakeProcessedWebhooks()
 
     async def __aenter__(self) -> Self:
         return self
@@ -271,4 +299,8 @@ async def test_submission_service_uses_application_ports_and_domain_entities() -
     assert all(isinstance(item, Submission) for item in uow.submissions.items)
     assert all(
         item.status is SubmissionStatus.SUBMITTED for item in uow.submissions.items
+    )
+    assert all(
+        item.artifacts_processing_status is ArtifactsProcessingStatus.PENDING
+        for item in uow.submissions.items
     )
