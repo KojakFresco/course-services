@@ -34,6 +34,19 @@ class Settings(BaseSettings):
     integration_requests_retry_max_delay_seconds: float = Field(default=60.0, gt=0)
     integration_requests_retry_jitter_ratio: float = Field(default=0.2, ge=0, le=1)
     integration_requests_processing_lease_seconds: float = Field(default=30.0, gt=0)
+    integration_requests_circuit_breaker_window_size: int = Field(default=50, ge=1)
+    integration_requests_circuit_breaker_minimum_requests: int = Field(default=10, ge=1)
+    integration_requests_circuit_breaker_error_threshold: float = Field(
+        default=0.5, gt=0, le=1
+    )
+    integration_requests_circuit_breaker_open_seconds: float = Field(default=15.0, gt=0)
+    integration_requests_circuit_breaker_half_open_max_probes: int = Field(
+        default=2, ge=1
+    )
+    integration_requests_bulkhead_default_limit: int = Field(default=10, ge=1)
+    integration_requests_bulkhead_limits: dict[str, int] = Field(
+        default_factory=lambda: {"materials_storage": 10}
+    )
 
     model_config = SettingsConfigDict(
         extra="allow",
@@ -56,6 +69,17 @@ class Settings(BaseSettings):
             raise ValueError(
                 "integration request lease must exceed Materials Storage total timeout"
             )
+        if (
+            self.integration_requests_circuit_breaker_minimum_requests
+            > self.integration_requests_circuit_breaker_window_size
+        ):
+            raise ValueError(
+                "circuit breaker minimum requests must fit within its window"
+            )
+        if any(
+            limit < 1 for limit in self.integration_requests_bulkhead_limits.values()
+        ):
+            raise ValueError("bulkhead limits must be at least one")
         return self
 
 

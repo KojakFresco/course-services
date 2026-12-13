@@ -6,7 +6,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from course_service.application.models.commands import SubmissionCreateData
-from course_service.application.models.integration_requests import IntegrationRequestDTO
+from course_service.application.models.integration_requests import (
+    IntegrationRequestDTO,
+    IntegrationRequestStatus,
+)
 from course_service.application.models.pagination import Page
 from course_service.application.ports import (
     IntegrationRequestRepositoryPort,
@@ -185,6 +188,19 @@ class FakeIntegrationRequests:
         *,
         last_error: str,
         now: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> bool:
+        raise NotImplementedError
+
+    async def defer_until(
+        self,
+        request_id: UUID,
+        *,
+        expected_attempts: int,
+        expected_status: IntegrationRequestStatus,
+        now: datetime,
+        retry_at: datetime,
+        last_error: str,
         expected_lease_until: datetime | None = None,
     ) -> bool:
         raise NotImplementedError

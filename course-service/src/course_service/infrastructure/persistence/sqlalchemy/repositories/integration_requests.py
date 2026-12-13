@@ -209,6 +209,54 @@ class IntegrationRequestRepository(IntegrationRequestRepositoryPort):
         result = await self._session.execute(statement)
         return result.scalar_one_or_none() is not None
 
+    async def defer_until(
+        self,
+        request_id: UUID,
+        *,
+        expected_attempts: int,
+        expected_status: IntegrationRequestStatus,
+        now: datetime,
+        retry_at: datetime,
+        last_error: str,
+        expected_lease_until: datetime | None = None,
+    ) -> bool:
+        if expected_lease_until is None:
+            expected_lease: ColumnElement[bool] = (
+                IntegrationRequestModel.processing_lease_until.is_(None)
+            )
+        else:
+            expected_lease = (
+                IntegrationRequestModel.processing_lease_until == expected_lease_until
+            )
+
+        reclaim_expired = and_(
+            IntegrationRequestModel.status == IntegrationRequestStatus.PROCESSING,
+            expected_lease,
+            or_(
+                IntegrationRequestModel.processing_lease_until.is_(None),
+                IntegrationRequestModel.processing_lease_until <= now,
+            ),
+        )
+        statement = (
+            update(IntegrationRequestModel)
+            .where(
+                IntegrationRequestModel.id == request_id,
+                IntegrationRequestModel.attempts == expected_attempts,
+                IntegrationRequestModel.status == expected_status,
+                or_(self._due_condition(now), reclaim_expired),
+            )
+            .values(
+                status=IntegrationRequestStatus.RETRY,
+                next_retry_at=max(now, retry_at),
+                last_error=last_error,
+                processing_lease_until=None,
+                updated_at=now,
+            )
+            .returning(IntegrationRequestModel.id)
+        )
+        result = await self._session.execute(statement)
+        return result.scalar_one_or_none() is not None
+
     async def _finish_processing(
         self,
         request_id: UUID,

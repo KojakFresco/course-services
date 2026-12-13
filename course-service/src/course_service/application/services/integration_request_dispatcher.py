@@ -15,6 +15,8 @@ from course_service.application.ports import (
     IntegrationRequestHandlerPort,
     UnitOfWorkPort,
 )
+from course_service.application.services.bulkhead import BulkheadRegistry
+from course_service.application.services.circuit_breaker import CircuitBreakerRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,8 @@ class IntegrationRequestDispatcher:
         *,
         unit_of_work_factory: Callable[[], AbstractAsyncContextManager[UnitOfWorkPort]],
         handlers: Mapping[tuple[str, str], IntegrationRequestHandlerPort],
+        circuit_breakers: CircuitBreakerRegistry,
+        bulkheads: BulkheadRegistry,
         poll_interval: float,
         batch_size: int,
         max_attempts: int,
@@ -84,6 +88,8 @@ class IntegrationRequestDispatcher:
     ) -> None:
         self._unit_of_work_factory = unit_of_work_factory
         self._handlers = dict(handlers)
+        self._circuit_breakers = circuit_breakers
+        self._bulkheads = bulkheads
         self._poll_interval = poll_interval
         self._batch_size = batch_size
         self._max_attempts = max_attempts
@@ -177,55 +183,113 @@ class IntegrationRequestDispatcher:
             )
             return
 
-        now = self._clock()
-        lease_until = now + timedelta(seconds=self._processing_lease_seconds)
-        async with self._unit_of_work_factory() as uow:
-            claimed_request = await uow.integration_requests.claim_for_processing(
-                request.id,
-                now=now,
-                lease_until=lease_until,
-                expected_lease_until=request.processing_lease_until,
-            )
+        breaker = self._circuit_breakers.for_service(request.service)
+        deferred_until: datetime | None = None
+        claimed_request: IntegrationRequestDTO | None = None
+        claimed_lease: datetime | None = None
+        outcome: str | None = None
+        last_error: str | None = None
+        retry_after_at: datetime | None = None
 
-        if claimed_request is None:
+        async with self._bulkheads.acquire(request.service):
+            decision = await breaker.try_acquire()
+            if not decision.allowed:
+                now = self._clock()
+                deferred_until = decision.retry_at or (
+                    now + timedelta(seconds=self._poll_interval)
+                )
+            else:
+                permit = decision.permit
+                assert permit is not None
+                try:
+                    now = self._clock()
+                    lease_until = now + timedelta(
+                        seconds=self._processing_lease_seconds
+                    )
+                    async with self._unit_of_work_factory() as uow:
+                        claimed_request = (
+                            await uow.integration_requests.claim_for_processing(
+                                request.id,
+                                now=now,
+                                lease_until=lease_until,
+                                expected_lease_until=request.processing_lease_until,
+                            )
+                        )
+
+                    if claimed_request is None:
+                        await permit.release()
+                        return
+
+                    claimed_lease = claimed_request.processing_lease_until
+                    if claimed_lease is None:
+                        logger.error(
+                            "Claimed integration request %s has no lease", request.id
+                        )
+                        await permit.release()
+                        return
+
+                    try:
+                        await operation()
+                    except asyncio.CancelledError:
+                        await permit.record_dependency_failure()
+                        raise
+                    except RetryableIntegrationRequestError as error:
+                        await permit.record_dependency_failure()
+                        outcome = "retryable"
+                        last_error = str(error)
+                        retry_after_at = error.retry_after_at
+                    except PermanentIntegrationRequestError as error:
+                        if error.status_code is None:
+                            await permit.release()
+                        else:
+                            await permit.record_success()
+                        outcome = "permanent"
+                        last_error = str(error)
+                    except Exception as error:  # noqa: BLE001
+                        await permit.release()
+                        logger.error(
+                            "Integration request %s handler failed: %s",
+                            request.id,
+                            type(error).__name__,
+                        )
+                        outcome = "retryable"
+                        last_error = f"Unexpected handler error: {type(error).__name__}"
+                    else:
+                        await permit.record_success()
+                        outcome = "accepted"
+                except BaseException:
+                    await permit.release()
+                    raise
+
+        if deferred_until is not None:
+            async with self._unit_of_work_factory() as uow:
+                await uow.integration_requests.defer_until(
+                    request.id,
+                    expected_attempts=request.attempts,
+                    expected_status=request.status,
+                    now=self._clock(),
+                    retry_at=deferred_until,
+                    last_error="Circuit breaker is open or has no probe slot",
+                    expected_lease_until=request.processing_lease_until,
+                )
             return
 
-        claimed_lease = claimed_request.processing_lease_until
-        if claimed_lease is None:
-            logger.error("Claimed integration request %s has no lease", request.id)
+        if claimed_request is None or claimed_lease is None:
             return
-
-        try:
-            await operation()
-        except asyncio.CancelledError:
-            raise
-        except PermanentIntegrationRequestError as error:
-            await self._mark_failed(claimed_request, claimed_lease, str(error))
-        except RetryableIntegrationRequestError as error:
-            await self._retry_or_fail(
-                claimed_request,
-                claimed_lease,
-                str(error),
-                error.retry_after_at,
-            )
-        except Exception as error:  # noqa: BLE001
-            logger.error(
-                "Integration request %s handler failed: %s",
-                request.id,
-                type(error).__name__,
-            )
-            await self._retry_or_fail(
-                claimed_request,
-                claimed_lease,
-                f"Unexpected handler error: {type(error).__name__}",
-                None,
-            )
-        else:
+        if outcome == "accepted":
             async with self._unit_of_work_factory() as uow:
                 await uow.integration_requests.mark_accepted(
-                    request.id,
-                    lease_until=claimed_lease,
+                    request.id, lease_until=claimed_lease
                 )
+        elif outcome == "permanent":
+            await self._mark_failed(claimed_request, claimed_lease, last_error or "")
+        elif outcome == "retryable":
+            await self._retry_or_fail(
+                claimed_request,
+                claimed_lease,
+                last_error or "Integration request failed",
+                retry_after_at,
+            )
 
     async def _retry_or_fail(
         self,

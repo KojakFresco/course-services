@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from course_service.application.ports import UnitOfWorkPort
 from course_service.application.services import CourseService
 from course_service.application.services.assignments import AssignmentService
+from course_service.application.services.bulkhead import BulkheadRegistry
+from course_service.application.services.circuit_breaker import CircuitBreakerRegistry
 from course_service.application.services.idempotency import IdempotencyService
 from course_service.application.services.integration_request_dispatcher import (
     IntegrationRequestDispatcher,
@@ -55,11 +57,30 @@ class ApplicationFactory:
             self.materials_storage,
             configured=bool(settings.materials_storage_bearer_token.get_secret_value()),
         )
+        self.integration_circuit_breakers = CircuitBreakerRegistry(
+            window_size=settings.integration_requests_circuit_breaker_window_size,
+            minimum_requests=(
+                settings.integration_requests_circuit_breaker_minimum_requests
+            ),
+            error_threshold=(
+                settings.integration_requests_circuit_breaker_error_threshold
+            ),
+            open_seconds=settings.integration_requests_circuit_breaker_open_seconds,
+            half_open_max_probes=(
+                settings.integration_requests_circuit_breaker_half_open_max_probes
+            ),
+        )
+        self.integration_bulkheads = BulkheadRegistry(
+            limits=settings.integration_requests_bulkhead_limits,
+            default_limit=settings.integration_requests_bulkhead_default_limit,
+        )
         self.integration_request_dispatcher = IntegrationRequestDispatcher(
             unit_of_work_factory=self._integration_unit_of_work,
             handlers={
                 ("materials_storage", "import_materials"): materials_storage_handler
             },
+            circuit_breakers=self.integration_circuit_breakers,
+            bulkheads=self.integration_bulkheads,
             poll_interval=settings.integration_requests_poll_interval_seconds,
             batch_size=settings.integration_requests_max_concurrency,
             max_attempts=settings.integration_requests_max_attempts,

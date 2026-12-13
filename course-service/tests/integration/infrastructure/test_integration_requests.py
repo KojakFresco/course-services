@@ -246,6 +246,133 @@ async def test_expired_processing_lease_can_be_reclaimed_and_fences_old_worker(
 
 
 @pytest.mark.asyncio
+async def test_defer_until_retries_without_attempt_and_respects_lease(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    retry_at = now + timedelta(seconds=15)
+    async with sqlalchemy_session_maker() as session:
+        repository = IntegrationRequestRepository(session)
+        pending = await repository.add("materials_storage", "import_materials", {})
+        assert await repository.defer_until(
+            pending.id,
+            expected_attempts=pending.attempts,
+            expected_status=pending.status,
+            now=now,
+            retry_at=retry_at,
+            last_error="Circuit breaker is open",
+        )
+
+        processing = await repository.add("materials_storage", "import_materials", {})
+        active_lease = now + timedelta(seconds=30)
+        claimed = await repository.claim_for_processing(
+            processing.id, now=now, lease_until=active_lease
+        )
+        assert claimed is not None
+        assert not await repository.defer_until(
+            processing.id,
+            expected_attempts=claimed.attempts,
+            expected_status=claimed.status,
+            now=now,
+            retry_at=retry_at,
+            last_error="Circuit breaker is open",
+            expected_lease_until=active_lease,
+        )
+        assert await repository.defer_until(
+            processing.id,
+            expected_attempts=claimed.attempts,
+            expected_status=claimed.status,
+            now=active_lease + timedelta(seconds=1),
+            retry_at=retry_at,
+            last_error="Circuit breaker is open",
+            expected_lease_until=active_lease,
+        )
+        await session.commit()
+
+    async with sqlalchemy_session_maker() as session:
+        persisted_pending = await session.get(IntegrationRequestModel, pending.id)
+        persisted_processing = await session.get(IntegrationRequestModel, processing.id)
+    assert persisted_pending is not None
+    assert persisted_pending.status is IntegrationRequestStatus.RETRY
+    assert persisted_pending.attempts == 0
+    assert persisted_pending.next_retry_at == retry_at.replace(tzinfo=None)
+    assert persisted_pending.last_error == "Circuit breaker is open"
+    assert persisted_processing is not None
+    assert persisted_processing.status is IntegrationRequestStatus.RETRY
+    assert persisted_processing.attempts == 1
+    assert persisted_processing.processing_lease_until is None
+
+
+@pytest.mark.asyncio
+async def test_defer_until_rejects_stale_dto_after_retry_schedule_changes(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    read_at = datetime.now(UTC).replace(microsecond=0)
+    retry_becomes_due_at = read_at + timedelta(seconds=2)
+    actual_next_retry_at = retry_becomes_due_at
+
+    async with sqlalchemy_session_maker() as session:
+        repository = IntegrationRequestRepository(session)
+        created = await repository.add("materials_storage", "import_materials", {})
+        await session.flush()
+        stale_dto = (await repository.get_pending(now=read_at))[0]
+        assert stale_dto.status is IntegrationRequestStatus.PENDING
+        assert stale_dto.attempts == 0
+
+        first_claim = await repository.claim_for_processing(
+            created.id,
+            now=read_at,
+            lease_until=read_at + timedelta(seconds=30),
+        )
+        assert first_claim is not None
+        assert first_claim.processing_lease_until is not None
+        assert await repository.mark_retry(
+            created.id,
+            lease_until=first_claim.processing_lease_until,
+            next_retry_at=read_at + timedelta(seconds=1),
+            last_error="first transient failure",
+        )
+
+        second_claim = await repository.claim_for_processing(
+            created.id,
+            now=read_at + timedelta(seconds=1),
+            lease_until=read_at + timedelta(seconds=31),
+        )
+        assert second_claim is not None
+        assert second_claim.processing_lease_until is not None
+        assert second_claim.attempts == 2
+        assert await repository.mark_retry(
+            created.id,
+            lease_until=second_claim.processing_lease_until,
+            next_retry_at=actual_next_retry_at,
+            last_error="latest transient failure",
+        )
+        await session.commit()
+
+    async with sqlalchemy_session_maker() as session:
+        repository = IntegrationRequestRepository(session)
+        updated = await repository.defer_until(
+            created.id,
+            expected_attempts=stale_dto.attempts,
+            expected_status=stale_dto.status,
+            now=retry_becomes_due_at,
+            retry_at=retry_becomes_due_at + timedelta(hours=1),
+            last_error="stale Circuit Breaker deferral",
+            expected_lease_until=stale_dto.processing_lease_until,
+        )
+        assert updated is False
+        await session.commit()
+
+    async with sqlalchemy_session_maker() as session:
+        persisted = await session.get(IntegrationRequestModel, created.id)
+    assert persisted is not None
+    assert persisted.status is IntegrationRequestStatus.RETRY
+    assert persisted.attempts == 2
+    assert persisted.next_retry_at == actual_next_retry_at.replace(tzinfo=None)
+    assert persisted.last_error == "latest transient failure"
+
+
+@pytest.mark.asyncio
 async def test_unit_of_work_shares_session_and_commits_integration_request(
     sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:

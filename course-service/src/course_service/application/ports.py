@@ -10,6 +10,7 @@ from uuid import UUID
 
 from course_service.application.models.integration_requests import (
     IntegrationRequestDTO,
+    IntegrationRequestStatus,
 )
 from course_service.application.models.materials import MaterialsImportReceipt
 from course_service.application.models.pagination import Page
@@ -151,6 +152,18 @@ class IntegrationRequestRepositoryPort(Protocol):
         *,
         last_error: str,
         now: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> bool: ...
+
+    async def defer_until(
+        self,
+        request_id: UUID,
+        *,
+        expected_attempts: int,
+        expected_status: IntegrationRequestStatus,
+        now: datetime,
+        retry_at: datetime,
+        last_error: str,
         expected_lease_until: datetime | None = None,
     ) -> bool: ...
 

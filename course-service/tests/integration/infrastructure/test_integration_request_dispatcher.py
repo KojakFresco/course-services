@@ -18,6 +18,11 @@ from course_service.application.models.integration_requests import (
 )
 from course_service.application.models.materials import MaterialsImportReceipt
 from course_service.application.ports import UnitOfWorkPort
+from course_service.application.services.bulkhead import BulkheadRegistry
+from course_service.application.services.circuit_breaker import (
+    CircuitBreakerRegistry,
+    CircuitState,
+)
 from course_service.application.services.integration_request_dispatcher import (
     IntegrationRequestDispatcher,
     calculate_retry_at,
@@ -90,6 +95,8 @@ def _dispatcher(
     max_concurrency: int = 4,
     max_attempts: int = 4,
     retry_after_random: float = 0.0,
+    circuit_breakers: CircuitBreakerRegistry | None = None,
+    bulkheads: BulkheadRegistry | None = None,
 ) -> IntegrationRequestDispatcher:
     def track_active(delta: int) -> None:
         if active_transactions is not None:
@@ -102,6 +109,20 @@ def _dispatcher(
                 storage, configured=True
             )
         },
+        circuit_breakers=circuit_breakers
+        or CircuitBreakerRegistry(
+            window_size=50,
+            minimum_requests=10,
+            error_threshold=0.5,
+            open_seconds=15,
+            half_open_max_probes=2,
+            clock=lambda: now,
+        ),
+        bulkheads=bulkheads
+        or BulkheadRegistry(
+            limits={MATERIALS_SERVICE: max_concurrency},
+            default_limit=max_concurrency,
+        ),
         poll_interval=0.01,
         batch_size=max_concurrency,
         max_attempts=max_attempts,
@@ -246,6 +267,38 @@ async def test_permanent_error_and_attempt_exhaustion_mark_failed(
 
 
 @pytest.mark.asyncio
+async def test_permanent_http_4xx_does_not_count_as_circuit_failure(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    request = await _add_request(sqlalchemy_session_maker)
+    storage = ScriptedMaterialsStorage()
+    storage.outcomes = [
+        PermanentIntegrationRequestError("bad request", status_code=400)
+    ]
+    breaker_registry = CircuitBreakerRegistry(
+        window_size=10,
+        minimum_requests=10,
+        error_threshold=0.5,
+        open_seconds=15,
+        half_open_max_probes=2,
+        clock=lambda: now,
+    )
+
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now,
+        circuit_breakers=breaker_registry,
+    ).dispatch_pending_once()
+
+    snapshot = await breaker_registry.for_service(MATERIALS_SERVICE).snapshot()
+    persisted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert snapshot.observations == (True,)
+    assert persisted.status is IntegrationRequestStatus.FAILED
+
+
+@pytest.mark.asyncio
 async def test_missing_handler_and_invalid_payload_do_not_consume_attempts(
     sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -258,6 +311,15 @@ async def test_missing_handler_and_invalid_payload_do_not_consume_attempts(
     missing_dispatcher = IntegrationRequestDispatcher(
         unit_of_work_factory=_uow_factory(sqlalchemy_session_maker),
         handlers={},
+        circuit_breakers=CircuitBreakerRegistry(
+            window_size=10,
+            minimum_requests=10,
+            error_threshold=0.5,
+            open_seconds=15,
+            half_open_max_probes=2,
+            clock=lambda: now,
+        ),
+        bulkheads=BulkheadRegistry(limits={MATERIALS_SERVICE: 10}, default_limit=10),
         poll_interval=1,
         batch_size=4,
         max_attempts=4,
@@ -323,6 +385,191 @@ async def test_failed_atomic_claim_does_not_call_http(
 
 
 @pytest.mark.asyncio
+async def test_open_circuit_defers_request_without_attempt_or_http_call(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 12, 13, 12, tzinfo=UTC)
+    request = await _add_request(sqlalchemy_session_maker)
+    breaker_registry = CircuitBreakerRegistry(
+        window_size=1,
+        minimum_requests=1,
+        error_threshold=0.5,
+        open_seconds=15,
+        half_open_max_probes=2,
+        clock=lambda: now,
+    )
+    breaker = breaker_registry.for_service(MATERIALS_SERVICE)
+    permit = (await breaker.try_acquire()).permit
+    assert permit is not None
+    await permit.record_dependency_failure()
+
+    storage = ScriptedMaterialsStorage()
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now,
+        circuit_breakers=breaker_registry,
+    ).dispatch_pending_once()
+
+    persisted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert storage.calls == []
+    assert persisted.status is IntegrationRequestStatus.RETRY
+    assert persisted.attempts == 0
+    assert persisted.next_retry_at == (now + timedelta(seconds=15)).replace(tzinfo=None)
+
+
+@pytest.mark.asyncio
+async def test_failed_claim_releases_half_open_probe_reservation(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [datetime(2026, 12, 13, 12, tzinfo=UTC)]
+    request = await _add_request(sqlalchemy_session_maker)
+    breaker_registry = CircuitBreakerRegistry(
+        window_size=1,
+        minimum_requests=1,
+        error_threshold=0.5,
+        open_seconds=15,
+        half_open_max_probes=2,
+        clock=lambda: now[0],
+    )
+    breaker = breaker_registry.for_service(MATERIALS_SERVICE)
+    permit = (await breaker.try_acquire()).permit
+    assert permit is not None
+    await permit.record_dependency_failure()
+    now[0] += timedelta(seconds=15)
+
+    async def fail_claim(
+        repository: IntegrationRequestRepository,
+        request_id: UUID,
+        *,
+        now: datetime,
+        lease_until: datetime,
+        expected_lease_until: datetime | None = None,
+    ) -> IntegrationRequestDTO | None:
+        return None
+
+    monkeypatch.setattr(
+        IntegrationRequestRepository, "claim_for_processing", fail_claim
+    )
+    storage = ScriptedMaterialsStorage()
+    await _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now[0],
+        circuit_breakers=breaker_registry,
+    ).dispatch_pending_once()
+
+    snapshot = await breaker.snapshot()
+    persisted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert snapshot.state is CircuitState.HALF_OPEN
+    assert snapshot.half_open_in_flight == 0
+    assert snapshot.half_open_successes == 0
+    assert storage.calls == []
+    assert persisted.attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_cancellation_releases_half_open_probe_and_bulkhead_slot(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = [datetime(2026, 12, 13, 12, tzinfo=UTC)]
+    await _add_request(sqlalchemy_session_maker)
+    breaker_registry = CircuitBreakerRegistry(
+        window_size=1,
+        minimum_requests=1,
+        error_threshold=0.5,
+        open_seconds=15,
+        half_open_max_probes=2,
+        clock=lambda: now[0],
+    )
+    breaker = breaker_registry.for_service(MATERIALS_SERVICE)
+    permit = (await breaker.try_acquire()).permit
+    assert permit is not None
+    await permit.record_dependency_failure()
+    now[0] += timedelta(seconds=15)
+
+    storage = ScriptedMaterialsStorage()
+    request_started = asyncio.Event()
+    hold_request = asyncio.Event()
+
+    async def blocked_import(
+        source_url: str,
+        course_id: UUID,
+        assignment_id: UUID,
+        idempotency_key: str,
+    ) -> MaterialsImportReceipt:
+        request_started.set()
+        await hold_request.wait()
+        return MaterialsImportReceipt(id="job", status="processing")
+
+    storage.import_materials = blocked_import  # type: ignore[method-assign]
+    bulkheads = BulkheadRegistry(limits={MATERIALS_SERVICE: 1}, default_limit=1)
+    dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now[0],
+        circuit_breakers=breaker_registry,
+        bulkheads=bulkheads,
+    )
+    dispatch_task = asyncio.create_task(dispatcher.dispatch_pending_once())
+    await request_started.wait()
+    dispatch_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch_task
+
+    snapshot = await breaker.snapshot()
+    assert snapshot.state is CircuitState.OPEN
+    assert snapshot.half_open_in_flight == 0
+    async with bulkheads.acquire(MATERIALS_SERVICE):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_each_retry_attempt_updates_circuit_breaker_statistics(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = [datetime(2026, 12, 13, 12, tzinfo=UTC)]
+    request = await _add_request(sqlalchemy_session_maker)
+    breaker_registry = CircuitBreakerRegistry(
+        window_size=3,
+        minimum_requests=3,
+        error_threshold=0.5,
+        open_seconds=15,
+        half_open_max_probes=2,
+        clock=lambda: now[0],
+    )
+    storage = ScriptedMaterialsStorage()
+    storage.outcomes = [RetryableIntegrationRequestError("timeout"), None]
+    dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now[0],
+        circuit_breakers=breaker_registry,
+    )
+
+    await dispatcher.dispatch_pending_once()
+    after_failure = await breaker_registry.for_service(MATERIALS_SERVICE).snapshot()
+    assert after_failure.observations == (False,)
+
+    persisted = await _load_request(sqlalchemy_session_maker, request.id)
+    assert persisted.next_retry_at is not None
+    now[0] = persisted.next_retry_at.replace(tzinfo=UTC)
+    retry_dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=now[0],
+        circuit_breakers=breaker_registry,
+    )
+    await retry_dispatcher.dispatch_pending_once()
+
+    after_retry = await breaker_registry.for_service(MATERIALS_SERVICE).snapshot()
+    assert after_retry.state is CircuitState.CLOSED
+    assert after_retry.observations == (False, True)
+    assert len(storage.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_dispatcher_bounds_concurrent_operations_and_stops_cleanly(
     sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -370,6 +617,14 @@ async def test_dispatcher_bounds_concurrent_operations_and_stops_cleanly(
     polling_dispatcher = IntegrationRequestDispatcher(
         unit_of_work_factory=_uow_factory(sqlalchemy_session_maker),
         handlers={},
+        circuit_breakers=CircuitBreakerRegistry(
+            window_size=10,
+            minimum_requests=10,
+            error_threshold=0.5,
+            open_seconds=15,
+            half_open_max_probes=2,
+        ),
+        bulkheads=BulkheadRegistry(limits={MATERIALS_SERVICE: 10}, default_limit=10),
         poll_interval=0.01,
         batch_size=1,
         max_attempts=1,
@@ -385,6 +640,56 @@ async def test_dispatcher_bounds_concurrent_operations_and_stops_cleanly(
     assert polling_dispatcher.is_running
     await polling_dispatcher.stop()
     assert not polling_dispatcher.is_running
+
+
+@pytest.mark.asyncio
+async def test_bulkhead_limits_external_calls_below_dispatch_batch_size(
+    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    for _ in range(4):
+        await _add_request(sqlalchemy_session_maker)
+
+    storage = ScriptedMaterialsStorage()
+    active = 0
+    peak_active = 0
+    first_entered = asyncio.Event()
+    release_calls = asyncio.Event()
+
+    async def limited_import(
+        source_url: str,
+        course_id: UUID,
+        assignment_id: UUID,
+        idempotency_key: str,
+    ) -> MaterialsImportReceipt:
+        nonlocal active, peak_active
+        active += 1
+        peak_active = max(peak_active, active)
+        storage.calls.append((source_url, course_id, assignment_id, idempotency_key))
+        first_entered.set()
+        try:
+            await release_calls.wait()
+        finally:
+            active -= 1
+        return MaterialsImportReceipt(id="job", status="processing")
+
+    storage.import_materials = limited_import  # type: ignore[method-assign]
+    bulkheads = BulkheadRegistry(limits={MATERIALS_SERVICE: 1}, default_limit=1)
+    dispatcher = _dispatcher(
+        sqlalchemy_session_maker,
+        storage,
+        now=datetime.now(UTC),
+        max_concurrency=4,
+        bulkheads=bulkheads,
+    )
+    dispatch_task = asyncio.create_task(dispatcher.dispatch_pending_once())
+    await first_entered.wait()
+    await asyncio.sleep(0.02)
+    assert len(storage.calls) == 1
+    assert peak_active == 1
+    release_calls.set()
+    await dispatch_task
+    assert len(storage.calls) == 4
+    assert peak_active == 1
 
 
 def test_retry_delay_uses_relative_jitter_and_is_capped() -> None:
