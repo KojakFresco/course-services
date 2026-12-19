@@ -36,6 +36,8 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories import (
     SubmissionRepository,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.mark.asyncio
 async def test_sqlalchemy_repositories_map_domain_and_persist_operations() -> None:

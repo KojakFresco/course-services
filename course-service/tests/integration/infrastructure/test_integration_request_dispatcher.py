@@ -53,6 +53,8 @@ from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
     UnitOfWork,
 )
 
+pytestmark = pytest.mark.integration
+
 MATERIALS_SERVICE = "materials_storage"
 IMPORT_OPERATION = "import_materials"
 

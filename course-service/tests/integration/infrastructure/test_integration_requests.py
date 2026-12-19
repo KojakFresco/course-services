@@ -29,6 +29,8 @@ from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
     UnitOfWork,
 )
 
+pytestmark = pytest.mark.integration
+
 
 class NoOpCache(CachePort):
     async def get(self, key: str) -> str | None:
@@ -46,7 +48,7 @@ class NoOpCache(CachePort):
 
 @pytest.mark.asyncio
 async def test_assignment_with_materials_creates_pending_import_request_atomically(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     now = datetime.now(UTC)
     course = Course(
@@ -58,10 +60,10 @@ async def test_assignment_with_materials_creates_pending_import_request_atomical
         created_at=now,
         updated_at=now,
     )
-    async with sqlalchemy_session_maker() as session, UnitOfWork(session) as uow:
+    async with postgres_session_maker() as session, UnitOfWork(session) as uow:
         await uow.courses.create(course)
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         service = AssignmentService(
             UnitOfWork(session),
             IdempotencyService(KeyedLockRegistry()),
@@ -80,7 +82,7 @@ async def test_assignment_with_materials_creates_pending_import_request_atomical
             uuid4(),
         )
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         request = await session.scalar(
             select(IntegrationRequestModel).where(
                 IntegrationRequestModel.payload["assignment_id"].as_string()
@@ -101,10 +103,10 @@ async def test_assignment_with_materials_creates_pending_import_request_atomical
 
 @pytest.mark.asyncio
 async def test_integration_request_creation_and_pending_filtering(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         assert isinstance(repository, IntegrationRequestRepositoryPort)
         pending = await repository.add(
@@ -163,11 +165,11 @@ async def test_integration_request_creation_and_pending_filtering(
 
 @pytest.mark.asyncio
 async def test_claim_transitions_and_error_state_persist(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
     next_retry_at = now + timedelta(hours=1)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         retry_request = await repository.add(
             "materials_storage", "import_materials", {"url": "https://example.test"}
@@ -198,7 +200,7 @@ async def test_claim_transitions_and_error_state_persist(
         assert retry_state.status is IntegrationRequestStatus.RETRY
         assert retry_state.attempts == 1
         assert retry_state.last_error == "temporary failure"
-        assert retry_state.next_retry_at == next_retry_at.replace(tzinfo=None)
+        assert retry_state.next_retry_at == next_retry_at
         assert retry_state.processing_lease_until is None
 
         second_claim = await repository.claim_for_processing(
@@ -251,9 +253,9 @@ async def test_claim_transitions_and_error_state_persist(
 
 @pytest.mark.asyncio
 async def test_concurrent_claims_only_admit_one_attempt(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    async with sqlalchemy_session_maker() as session, UnitOfWork(session) as uow:
+    async with postgres_session_maker() as session, UnitOfWork(session) as uow:
         request = await uow.integration_requests.add(
             "materials_storage", "import_materials", {"url": "https://example.test"}
         )
@@ -262,7 +264,7 @@ async def test_concurrent_claims_only_admit_one_attempt(
     now = datetime.now(UTC)
 
     async def claim() -> IntegrationRequestDTO | None:
-        async with sqlalchemy_session_maker() as session, UnitOfWork(session) as uow:
+        async with postgres_session_maker() as session, UnitOfWork(session) as uow:
             return await uow.integration_requests.claim_for_processing(
                 request_id,
                 now=now,
@@ -272,7 +274,7 @@ async def test_concurrent_claims_only_admit_one_attempt(
     claims = await asyncio.gather(claim(), claim())
     assert sum(claimed is not None for claimed in claims) == 1
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         persisted = await session.get(IntegrationRequestModel, request_id)
     assert persisted is not None
     assert persisted.status is IntegrationRequestStatus.PROCESSING
@@ -281,10 +283,10 @@ async def test_concurrent_claims_only_admit_one_attempt(
 
 @pytest.mark.asyncio
 async def test_expired_processing_lease_can_be_reclaimed_and_fences_old_worker(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         request = await repository.add(
             "materials_storage", "import_materials", {"url": "https://example.test"}
@@ -297,7 +299,7 @@ async def test_expired_processing_lease_can_be_reclaimed_and_fences_old_worker(
         await session.commit()
 
     reclaim_time = now + timedelta(seconds=11)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         ready = await repository.get_pending(now=reclaim_time)
         assert [item.id for item in ready] == [request.id]
@@ -325,11 +327,11 @@ async def test_expired_processing_lease_can_be_reclaimed_and_fences_old_worker(
 
 @pytest.mark.asyncio
 async def test_defer_until_retries_without_attempt_and_respects_lease(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
     retry_at = now + timedelta(seconds=15)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         pending = await repository.add("materials_storage", "import_materials", {})
         assert await repository.defer_until(
@@ -367,13 +369,13 @@ async def test_defer_until_retries_without_attempt_and_respects_lease(
         )
         await session.commit()
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         persisted_pending = await session.get(IntegrationRequestModel, pending.id)
         persisted_processing = await session.get(IntegrationRequestModel, processing.id)
     assert persisted_pending is not None
     assert persisted_pending.status is IntegrationRequestStatus.RETRY
     assert persisted_pending.attempts == 0
-    assert persisted_pending.next_retry_at == retry_at.replace(tzinfo=None)
+    assert persisted_pending.next_retry_at == retry_at
     assert persisted_pending.last_error == "Circuit breaker is open"
     assert persisted_processing is not None
     assert persisted_processing.status is IntegrationRequestStatus.RETRY
@@ -383,13 +385,13 @@ async def test_defer_until_retries_without_attempt_and_respects_lease(
 
 @pytest.mark.asyncio
 async def test_defer_until_rejects_stale_dto_after_retry_schedule_changes(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     read_at = datetime.now(UTC).replace(microsecond=0)
     retry_becomes_due_at = read_at + timedelta(seconds=2)
     actual_next_retry_at = retry_becomes_due_at
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         created = await repository.add("materials_storage", "import_materials", {})
         await session.flush()
@@ -427,7 +429,7 @@ async def test_defer_until_rejects_stale_dto_after_retry_schedule_changes(
         )
         await session.commit()
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         repository = IntegrationRequestRepository(session)
         updated = await repository.defer_until(
             created.id,
@@ -441,20 +443,20 @@ async def test_defer_until_rejects_stale_dto_after_retry_schedule_changes(
         assert updated is False
         await session.commit()
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         persisted = await session.get(IntegrationRequestModel, created.id)
     assert persisted is not None
     assert persisted.status is IntegrationRequestStatus.RETRY
     assert persisted.attempts == 2
-    assert persisted.next_retry_at == actual_next_retry_at.replace(tzinfo=None)
+    assert persisted.next_retry_at == actual_next_retry_at
     assert persisted.last_error == "latest transient failure"
 
 
 @pytest.mark.asyncio
 async def test_unit_of_work_shares_session_and_commits_integration_request(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         unit_of_work = UnitOfWork(session)
         async with unit_of_work:
             request = await unit_of_work.integration_requests.add(
@@ -464,7 +466,7 @@ async def test_unit_of_work_shares_session_and_commits_integration_request(
             assert isinstance(request, IntegrationRequestDTO)
             request_id = request.id
 
-    async with sqlalchemy_session_maker() as verification_session:
+    async with postgres_session_maker() as verification_session:
         persisted = await verification_session.get(IntegrationRequestModel, request_id)
     assert persisted is not None
     assert persisted.payload == {"url": "https://example.test"}
@@ -472,9 +474,9 @@ async def test_unit_of_work_shares_session_and_commits_integration_request(
 
 @pytest.mark.asyncio
 async def test_unit_of_work_rolls_back_integration_request_creation(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         unit_of_work = UnitOfWork(session)
         with pytest.raises(RuntimeError, match="rollback transaction"):
             async with unit_of_work:
@@ -484,7 +486,7 @@ async def test_unit_of_work_rolls_back_integration_request_creation(
                 request_id = request.id
                 raise RuntimeError("rollback transaction")
 
-    async with sqlalchemy_session_maker() as verification_session:
+    async with postgres_session_maker() as verification_session:
         persisted = await verification_session.get(IntegrationRequestModel, request_id)
         rows = await verification_session.scalars(
             select(IntegrationRequestModel).where(

@@ -29,6 +29,8 @@ from course_service.domain.entities import (
 )
 from course_service.infrastructure.persistence.locks import KeyedLockRegistry
 
+pytestmark = pytest.mark.unit
+
 STUDENT_ID = UUID("77777777-7777-7777-7777-777777777777")
 
 

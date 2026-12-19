@@ -16,6 +16,8 @@ from course_service.core.config import (
     Settings,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def _breaker(
     now: list[datetime],

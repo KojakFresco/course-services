@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "aiohttp",
-    "sqlalchemy",
+    "sqlalchemy[asyncio]",
     "asyncpg",
     "alembic",
     "fastapi",
@@ -26,7 +26,7 @@ test = [
     "httpx2",
     "aiosqlite",
     "locust",
-    "testcontainers",
+    "testcontainers[postgres]",
 ]
 lint = [
     "ruff",
@@ -51,6 +51,11 @@ addopts = [
 ]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "unit: isolated unit tests",
+    "integration: tests involving multiple application components",
+    "system: tests of the deployed application",
+]
 
 [tool.coverage.run]
 source = ["src"]

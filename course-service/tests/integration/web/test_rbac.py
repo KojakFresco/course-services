@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 
 from course_service.web.security import UserRole
 
+pytestmark = pytest.mark.integration
+
 COURSE = {
     "title": "RBAC integration test course",
     "description": "A course used to verify role-based access to Course Service APIs.",

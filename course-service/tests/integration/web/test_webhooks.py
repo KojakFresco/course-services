@@ -46,6 +46,8 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories.assignmen
 )
 from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import UnitOfWork
 
+pytestmark = pytest.mark.integration
+
 MATERIALS_SECRET = "materials webhook signing secret"
 ARTIFACTS_SECRET = "artifacts webhook signing secret"
 COURSE = {
@@ -270,13 +272,13 @@ def test_artifacts_webhook_uses_its_own_secret(app_client: TestClient) -> None:
 
 @pytest.mark.asyncio
 async def test_concurrent_duplicate_event_is_applied_once(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     course_id = uuid4()
     assignment_id = uuid4()
     event_id = uuid4()
     now = datetime.now(UTC)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         session.add(
             CourseModel(
                 id=course_id,
@@ -314,7 +316,7 @@ async def test_concurrent_duplicate_event_is_applied_once(
     )
 
     async def process_once() -> bool:
-        async with sqlalchemy_session_maker() as session:
+        async with postgres_session_maker() as session:
             return await WebhookEventService(UnitOfWork(session)).process_materials(
                 event
             )
@@ -322,7 +324,7 @@ async def test_concurrent_duplicate_event_is_applied_once(
     results = await asyncio.gather(process_once(), process_once())
     assert sorted(results) == [False, True]
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         processed = await session.scalar(
             select(ProcessedWebhookModel).where(
                 ProcessedWebhookModel.event_id == event_id
@@ -338,12 +340,12 @@ async def test_concurrent_duplicate_event_is_applied_once(
 
 @pytest.mark.asyncio
 async def test_concurrent_final_events_cannot_overwrite_each_other(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     course_id = uuid4()
     assignment_id = uuid4()
     now = datetime.now(UTC)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         session.add(
             CourseModel(
                 id=course_id,
@@ -393,7 +395,7 @@ async def test_concurrent_final_events_cannot_overwrite_each_other(
     async def process_once(
         event: MaterialsProcessingCompletedEvent | MaterialsProcessingFailedEvent,
     ) -> bool:
-        async with sqlalchemy_session_maker() as session:
+        async with postgres_session_maker() as session:
             return await WebhookEventService(UnitOfWork(session)).process_materials(
                 event
             )
@@ -406,7 +408,7 @@ async def test_concurrent_final_events_cannot_overwrite_each_other(
         sum(isinstance(result, WebhookResultNotApplicableError) for result in results)
         == 1
     )
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         assignment = await session.get(AssignmentModel, assignment_id)
         processed = (
             await session.scalars(
@@ -427,12 +429,12 @@ async def test_concurrent_final_events_cannot_overwrite_each_other(
 
 @pytest.mark.asyncio
 async def test_null_material_status_rejects_event_and_rolls_back_inbox(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     course_id = uuid4()
     assignment_id = uuid4()
     now = datetime.now(UTC)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         session.add(
             CourseModel(
                 id=course_id,
@@ -468,11 +470,11 @@ async def test_null_material_status_rejects_event_and_rolls_back_inbox(
         material_id=uuid4(),
         material_storage_url="https://materials.example/not-requested.zip",
     )
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         with pytest.raises(WebhookResultNotApplicableError):
             await WebhookEventService(UnitOfWork(session)).process_materials(event)
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         assignment = await session.get(AssignmentModel, assignment_id)
         processed = await session.get(ProcessedWebhookModel, event.event_id)
     assert assignment is not None
@@ -483,13 +485,13 @@ async def test_null_material_status_rejects_event_and_rolls_back_inbox(
 
 @pytest.mark.asyncio
 async def test_null_artifacts_status_rejects_event_and_rolls_back_inbox(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     course_id = uuid4()
     assignment_id = uuid4()
     submission_id = uuid4()
     now = datetime.now(UTC)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         session.add(
             CourseModel(
                 id=course_id,
@@ -534,11 +536,11 @@ async def test_null_artifacts_status_rejects_event_and_rolls_back_inbox(
         submission_id=submission_id,
         artifacts_url="https://artifacts.example/not-requested.zip",
     )
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         with pytest.raises(WebhookResultNotApplicableError):
             await WebhookEventService(UnitOfWork(session)).process_artifacts(event)
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         submission = await session.get(SubmissionModel, submission_id)
         processed = await session.get(ProcessedWebhookModel, event.event_id)
     assert submission is not None
@@ -549,13 +551,13 @@ async def test_null_artifacts_status_rejects_event_and_rolls_back_inbox(
 
 @pytest.mark.asyncio
 async def test_webhook_final_result_applies_from_processing_state(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     course_id = uuid4()
     assignment_id = uuid4()
     submission_id = uuid4()
     now = datetime.now(UTC)
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         session.add(
             CourseModel(
                 id=course_id,
@@ -609,12 +611,12 @@ async def test_webhook_final_result_applies_from_processing_state(
         submission_id=submission_id,
         artifacts_url="https://artifacts.example/completed.zip",
     )
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         service = WebhookEventService(UnitOfWork(session))
         assert await service.process_materials(materials_event)
         assert await service.process_artifacts(artifacts_event)
 
-    async with sqlalchemy_session_maker() as session:
+    async with postgres_session_maker() as session:
         assignment = await session.get(AssignmentModel, assignment_id)
         submission = await session.get(SubmissionModel, submission_id)
     assert assignment is not None

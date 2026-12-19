@@ -1,5 +1,8 @@
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+pytestmark = pytest.mark.integration
 
 
 def test_rate_limit_is_per_ip(app: FastAPI, app_client: TestClient) -> None:

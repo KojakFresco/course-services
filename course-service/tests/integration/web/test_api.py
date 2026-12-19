@@ -10,6 +10,8 @@ from course_service.domain.entities import Submission, SubmissionStatus
 from course_service.infrastructure.persistence.sqlalchemy.models import OutboxModel
 from course_service.web.dependencies import get_submission_service
 
+pytestmark = pytest.mark.integration
+
 STUDENT_ID = "77777777-7777-7777-7777-777777777777"
 OTHER_STUDENT_ID = "88888888-8888-8888-8888-888888888888"
 

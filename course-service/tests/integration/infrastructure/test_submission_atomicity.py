@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_service.application.message_contracts import (
@@ -26,6 +26,8 @@ from course_service.infrastructure.persistence.sqlalchemy.models import (
 from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
     UnitOfWork,
 )
+
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
@@ -86,17 +88,17 @@ async def _create_submission_service(
 
 @pytest.mark.asyncio
 async def test_submission_creation_commits_submission_idempotency_and_outbox(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
     submission_request: SubmissionCreateData,
 ) -> None:
     key = uuid4()
-    await _seed_assignment(sqlalchemy_session_maker, submission_request.assignment_id)
+    await _seed_assignment(postgres_session_maker, submission_request.assignment_id)
 
     submission = await _create_submission_service(
-        sqlalchemy_session_maker, submission_request, key
+        postgres_session_maker, submission_request, key
     )
 
-    async with sqlalchemy_session_maker() as verification_session:
+    async with postgres_session_maker() as verification_session:
         persisted_submission = await verification_session.get(
             SubmissionModel, submission.id
         )
@@ -135,23 +137,24 @@ async def test_submission_creation_commits_submission_idempotency_and_outbox(
 
 @pytest.mark.asyncio
 async def test_submission_creation_rolls_back_when_idempotency_save_fails(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
     submission_request: SubmissionCreateData,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     key = uuid4()
-    await _seed_assignment(sqlalchemy_session_maker, submission_request.assignment_id)
+    await _seed_assignment(postgres_session_maker, submission_request.assignment_id)
 
-    async with sqlalchemy_session_maker() as setup_session:
+    async with postgres_session_maker() as setup_session:
         await setup_session.execute(
             text(
                 """
-                CREATE TRIGGER reject_submission_idempotency_key
-                BEFORE INSERT ON idempotency_keys
-                WHEN NEW.operation = 'create_submission'
+                CREATE FUNCTION reject_submission_idempotency_key()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
                 BEGIN
-                    SELECT CASE
-                        WHEN (SELECT count(*) FROM submissions) = 1
+                    IF NEW.operation = 'create_submission' THEN
+                        IF (SELECT count(*) FROM submissions) = 1
                             AND (
                                 SELECT count(*)
                                 FROM outbox_messages
@@ -169,21 +172,34 @@ async def test_submission_creation_rolls_back_when_idempotency_save_fails(
                                 SELECT count(*)
                                 FROM outbox_messages
                                 WHERE topic = 'similarity.command'
-                            ) = 1
-                        THEN RAISE(ABORT, 'forced idempotency save failure')
-                        ELSE RAISE(
-                            ABORT,
-                            'submission and outbox were not flushed before idempotency key'
-                        )
-                    END;
-                END
+                            ) = 1 THEN
+                            RAISE EXCEPTION 'forced idempotency save failure';
+                        ELSE
+                            RAISE EXCEPTION
+                                'submission and outbox were not flushed before idempotency key';
+                        END IF;
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$;
+
+                """
+            )
+        )
+        await setup_session.execute(
+            text(
+                """
+                CREATE TRIGGER reject_submission_idempotency_key
+                BEFORE INSERT ON idempotency_keys
+                FOR EACH ROW
+                EXECUTE FUNCTION reject_submission_idempotency_key()
                 """
             )
         )
         await setup_session.commit()
 
-    with pytest.raises(IntegrityError, match="forced idempotency save failure"):
-        async with sqlalchemy_session_maker() as session:
+    with pytest.raises(DBAPIError, match="forced idempotency save failure"):
+        async with postgres_session_maker() as session:
             uow = UnitOfWork(session)
             save_idempotency_key = uow.idempotency.save
 
@@ -200,7 +216,7 @@ async def test_submission_creation_rolls_back_when_idempotency_save_fails(
             )
             await service.create(submission_request, key)
 
-    async with sqlalchemy_session_maker() as verification_session:
+    async with postgres_session_maker() as verification_session:
         submission_count = await verification_session.scalar(
             select(func.count()).select_from(SubmissionModel)
         )

@@ -29,6 +29,8 @@ from course_service.infrastructure.http.materials_storage import (
 )
 from course_service.web.app import create_app
 
+pytestmark = pytest.mark.integration
+
 _IMPORT_PATH = "/api/v1/materials/import"
 _TOKEN = "test-token-must-not-leak"
 

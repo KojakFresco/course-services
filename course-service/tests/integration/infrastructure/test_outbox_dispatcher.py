@@ -12,6 +12,8 @@ from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
     UnitOfWork,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _unit_of_work_factory(
     session_maker: async_sessionmaker[AsyncSession],
@@ -46,16 +48,16 @@ async def _get_outbox_messages(
 
 @pytest.mark.asyncio
 async def test_dispatch_pending_publishes_and_marks_message(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    await _seed_outbox_messages(sqlalchemy_session_maker, ["checks.command"])
+    await _seed_outbox_messages(postgres_session_maker, ["checks.command"])
     publisher = MockKafkaPublisher()
     dispatcher = OutboxDispatcher(
-        _unit_of_work_factory(sqlalchemy_session_maker), publisher
+        _unit_of_work_factory(postgres_session_maker), publisher
     )
 
     dispatched_count = await dispatcher.dispatch_pending()
-    messages = await _get_outbox_messages(sqlalchemy_session_maker)
+    messages = await _get_outbox_messages(postgres_session_maker)
 
     assert dispatched_count == 1
     assert [(message.topic, message.payload) for message in publisher.messages] == [
@@ -67,32 +69,32 @@ async def test_dispatch_pending_publishes_and_marks_message(
 
 @pytest.mark.asyncio
 async def test_dispatch_pending_leaves_message_unpublished_on_publish_error(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    await _seed_outbox_messages(sqlalchemy_session_maker, ["checks.command"])
+    await _seed_outbox_messages(postgres_session_maker, ["checks.command"])
 
     class FailingPublisher:
         async def publish(self, topic: str, payload: dict[str, object]) -> None:
             raise RuntimeError("publisher unavailable")
 
     dispatcher = OutboxDispatcher(
-        _unit_of_work_factory(sqlalchemy_session_maker), FailingPublisher()
+        _unit_of_work_factory(postgres_session_maker), FailingPublisher()
     )
 
     with pytest.raises(ExceptionGroup, match="Failed to publish"):
         await dispatcher.dispatch_pending()
 
-    messages = await _get_outbox_messages(sqlalchemy_session_maker)
+    messages = await _get_outbox_messages(postgres_session_maker)
     assert len(messages) == 1
     assert messages[0].published is False
 
 
 @pytest.mark.asyncio
 async def test_dispatch_pending_continues_after_one_message_fails(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     await _seed_outbox_messages(
-        sqlalchemy_session_maker,
+        postgres_session_maker,
         ["checks.command", "failed.command", "similarity.command"],
     )
 
@@ -107,13 +109,13 @@ async def test_dispatch_pending_continues_after_one_message_fails(
 
     publisher = SelectivePublisher()
     dispatcher = OutboxDispatcher(
-        _unit_of_work_factory(sqlalchemy_session_maker), publisher
+        _unit_of_work_factory(postgres_session_maker), publisher
     )
 
     with pytest.raises(ExceptionGroup, match="Failed to publish"):
         await dispatcher.dispatch_pending()
 
-    messages = await _get_outbox_messages(sqlalchemy_session_maker)
+    messages = await _get_outbox_messages(postgres_session_maker)
     assert publisher.topics == [
         "checks.command",
         "failed.command",
@@ -128,10 +130,10 @@ async def test_dispatch_pending_continues_after_one_message_fails(
 
 @pytest.mark.asyncio
 async def test_dispatcher_uses_its_own_sessions(
-    sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    postgres_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    await _seed_outbox_messages(sqlalchemy_session_maker, ["checks.command"])
-    request_session = sqlalchemy_session_maker()
+    await _seed_outbox_messages(postgres_session_maker, ["checks.command"])
+    request_session = postgres_session_maker()
     created_sessions: list[AsyncSession] = []
 
     class TrackingUnitOfWork(UnitOfWork):
@@ -141,7 +143,7 @@ async def test_dispatcher_uses_its_own_sessions(
 
     try:
         dispatcher = OutboxDispatcher(
-            _unit_of_work_factory(sqlalchemy_session_maker, TrackingUnitOfWork),
+            _unit_of_work_factory(postgres_session_maker, TrackingUnitOfWork),
             MockKafkaPublisher(),
         )
         await dispatcher.dispatch_pending()
