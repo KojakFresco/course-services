@@ -28,6 +28,7 @@ from course_service.infrastructure.cache.redis_cache import (
 from course_service.infrastructure.http.materials_storage import (
     MaterialsStorageHttpClient,
 )
+from course_service.infrastructure.http.redis_rate_limiter import RedisRateLimiter
 from course_service.infrastructure.messaging.mock_kafka import MockKafkaPublisher
 from course_service.infrastructure.persistence.locks import KeyedLockRegistry
 from course_service.infrastructure.persistence.sqlalchemy.database import Database
@@ -55,6 +56,8 @@ class ApplicationFactory:
             decode_responses=True,
         )
         self.cache = RedisCacheAdapter(self.redis)
+
+        self.rate_limiter = RedisRateLimiter(self.redis)
 
         self.materials_storage = MaterialsStorageHttpClient(
             base_url=settings.materials_storage_base_url,

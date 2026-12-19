@@ -28,7 +28,7 @@ from course_service.web.handlers import (
     validation_exception_handler,
 )
 from course_service.web.lifespans import lifespan_app
-from course_service.web.middlewares import correlation_middleware
+from course_service.web.middlewares import correlation_middleware, rate_limit_middleware
 
 
 class FastAPIParams(TypedDict, total=False):
@@ -47,6 +47,8 @@ def create_app(
     app = FastAPI(**app_params)
 
     app.state.application = ApplicationFactory(settings=settings)
+    app.state.settings = settings
+    app.state.rate_limiter = app.state.application.rate_limiter
     app.state.max_page_size = settings.max_page_size
 
     app.add_exception_handler(
@@ -75,6 +77,7 @@ def create_app(
     ):
         app.add_exception_handler(application_error, application_error_handler)
 
+    app.middleware("http")(rate_limit_middleware)
     app.middleware("http")(correlation_middleware)
     for router in routers:
         app.include_router(router)

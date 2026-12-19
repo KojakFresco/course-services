@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator, Iterator
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -7,10 +8,39 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from course_service.application.ports import CachePort
 from course_service.core.config import Settings, get_settings
 from course_service.infrastructure.persistence.sqlalchemy.models.base import Base
 from course_service.web.api.v1 import api_router
 from course_service.web.app import create_app
+
+
+class InMemoryCache(CachePort):
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def set(self, key: str, value: str, ttl: int) -> None:
+        self.values[key] = value
+
+    async def delete(self, key: str) -> None:
+        self.values.pop(key, None)
+
+    async def delete_pattern(self, pattern: str) -> None:
+        for key in tuple(self.values):
+            if fnmatch(key, pattern):
+                del self.values[key]
+
+
+class InMemoryRateLimiter:
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+
+    async def increment(self, key: str, ttl: int) -> int:
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
 
 
 @pytest_asyncio.fixture
@@ -35,11 +65,29 @@ def settings(tmp_path: Path) -> Settings:
 
 
 @pytest.fixture
+def in_memory_rate_limiter() -> InMemoryRateLimiter:
+    return InMemoryRateLimiter()
+
+
+@pytest.fixture
+def in_memory_cache() -> InMemoryCache:
+    return InMemoryCache()
+
+
+@pytest.fixture
 def app(
     settings: Settings,
     sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
+    in_memory_rate_limiter: InMemoryRateLimiter,
+    in_memory_cache: InMemoryCache,
 ) -> FastAPI:
-    return create_app(settings, (api_router,))
+    application = create_app(settings, (api_router,))
+    application.state.application.cache = in_memory_cache
+    application.state.application.integration_request_dispatcher._cache = (
+        in_memory_cache
+    )
+    application.state.rate_limiter = in_memory_rate_limiter
+    return application
 
 
 @pytest.fixture

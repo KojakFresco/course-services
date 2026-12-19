@@ -54,6 +54,9 @@ class Settings(BaseSettings):
         default_factory=lambda: {"materials_storage": 10}
     )
 
+    rate_limit_requests: int = Field(default=100, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+
     model_config = SettingsConfigDict(
         extra="allow",
         env_file=".env",
