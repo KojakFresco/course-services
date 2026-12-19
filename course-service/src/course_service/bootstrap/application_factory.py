@@ -16,6 +16,7 @@ from course_service.application.services.integration_request_dispatcher import (
 from course_service.application.services.integration_request_handlers import (
     MaterialsStorageImportHandler,
 )
+from course_service.application.services.outbox_dispatcher import OutboxDispatcher
 from course_service.application.services.reviews import ReviewService
 from course_service.application.services.submissions import SubmissionService
 from course_service.application.services.webhook_events import WebhookEventService
@@ -23,7 +24,6 @@ from course_service.core.config import Settings
 from course_service.infrastructure.http.materials_storage import (
     MaterialsStorageHttpClient,
 )
-from course_service.infrastructure.messaging.dispatcher import OutboxDispatcher
 from course_service.infrastructure.messaging.mock_kafka import MockKafkaPublisher
 from course_service.infrastructure.persistence.locks import KeyedLockRegistry
 from course_service.infrastructure.persistence.sqlalchemy.database import Database
@@ -78,7 +78,7 @@ class ApplicationFactory:
             default_limit=settings.integration_requests_bulkhead_default_limit,
         )
         self.integration_request_dispatcher = IntegrationRequestDispatcher(
-            unit_of_work_factory=self._integration_unit_of_work,
+            unit_of_work_factory=self.unit_of_work,
             handlers={
                 ("materials_storage", "import_materials"): materials_storage_handler
             },
@@ -97,7 +97,7 @@ class ApplicationFactory:
         self._idempotency_locks = KeyedLockRegistry()
         self._publisher = MockKafkaPublisher()
         self.outbox_dispatcher = OutboxDispatcher(
-            self.database.session_maker,
+            self.unit_of_work,
             self._publisher,
         )
 
@@ -112,7 +112,7 @@ class ApplicationFactory:
             await self.materials_storage.close()
 
     @asynccontextmanager
-    async def _integration_unit_of_work(self) -> AsyncIterator[UnitOfWorkPort]:
+    async def unit_of_work(self) -> AsyncIterator[UnitOfWorkPort]:
         async with (
             self.database.session_maker() as session,
             UnitOfWork(session) as unit_of_work,

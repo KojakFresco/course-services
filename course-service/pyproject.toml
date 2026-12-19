@@ -24,6 +24,8 @@ dev = [
     "fastapi>=0.141.1",
     "starlette>=1.7.0",
     "pyjwt>=2.15.1",
+    "taskiq>=0.13.0",
+    "taskiq-redis>=1.2.4",
     { include-group = "test" },
     { include-group = "lint" },
 ]

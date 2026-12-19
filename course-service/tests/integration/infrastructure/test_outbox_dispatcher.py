@@ -1,13 +1,28 @@
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from course_service.infrastructure.messaging.dispatcher import OutboxDispatcher
+from course_service.application.services.outbox_dispatcher import OutboxDispatcher
 from course_service.infrastructure.messaging.mock_kafka import MockKafkaPublisher
-from course_service.infrastructure.persistence.sqlalchemy import unit_of_work
 from course_service.infrastructure.persistence.sqlalchemy.models import OutboxModel
+from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
+    UnitOfWork,
+)
+
+
+def _unit_of_work_factory(
+    session_maker: async_sessionmaker[AsyncSession],
+    unit_of_work_type: type[UnitOfWork] = UnitOfWork,
+) -> Callable[[], AbstractAsyncContextManager[UnitOfWork]]:
+    @asynccontextmanager
+    async def create_unit_of_work() -> AsyncIterator[UnitOfWork]:
+        async with session_maker() as session, unit_of_work_type(session) as uow:
+            yield uow
+
+    return create_unit_of_work
 
 
 async def _seed_outbox_messages(
@@ -35,7 +50,9 @@ async def test_dispatch_pending_publishes_and_marks_message(
 ) -> None:
     await _seed_outbox_messages(sqlalchemy_session_maker, ["checks.command"])
     publisher = MockKafkaPublisher()
-    dispatcher = OutboxDispatcher(sqlalchemy_session_maker, publisher)
+    dispatcher = OutboxDispatcher(
+        _unit_of_work_factory(sqlalchemy_session_maker), publisher
+    )
 
     dispatched_count = await dispatcher.dispatch_pending()
     messages = await _get_outbox_messages(sqlalchemy_session_maker)
@@ -58,7 +75,9 @@ async def test_dispatch_pending_leaves_message_unpublished_on_publish_error(
         async def publish(self, topic: str, payload: dict[str, object]) -> None:
             raise RuntimeError("publisher unavailable")
 
-    dispatcher = OutboxDispatcher(sqlalchemy_session_maker, FailingPublisher())
+    dispatcher = OutboxDispatcher(
+        _unit_of_work_factory(sqlalchemy_session_maker), FailingPublisher()
+    )
 
     with pytest.raises(ExceptionGroup, match="Failed to publish"):
         await dispatcher.dispatch_pending()
@@ -87,7 +106,9 @@ async def test_dispatch_pending_continues_after_one_message_fails(
                 raise RuntimeError("publisher unavailable")
 
     publisher = SelectivePublisher()
-    dispatcher = OutboxDispatcher(sqlalchemy_session_maker, publisher)
+    dispatcher = OutboxDispatcher(
+        _unit_of_work_factory(sqlalchemy_session_maker), publisher
+    )
 
     with pytest.raises(ExceptionGroup, match="Failed to publish"):
         await dispatcher.dispatch_pending()
@@ -108,25 +129,19 @@ async def test_dispatch_pending_continues_after_one_message_fails(
 @pytest.mark.asyncio
 async def test_dispatcher_uses_its_own_sessions(
     sqlalchemy_session_maker: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _seed_outbox_messages(sqlalchemy_session_maker, ["checks.command"])
     request_session = sqlalchemy_session_maker()
     created_sessions: list[AsyncSession] = []
 
-    class TrackingUnitOfWork(unit_of_work.UnitOfWork):
+    class TrackingUnitOfWork(UnitOfWork):
         def __init__(self, session: AsyncSession) -> None:
             super().__init__(session)
             created_sessions.append(session)
 
-    monkeypatch.setattr(
-        "course_service.infrastructure.messaging.dispatcher.UnitOfWork",
-        TrackingUnitOfWork,
-    )
-
     try:
         dispatcher = OutboxDispatcher(
-            sqlalchemy_session_maker,
+            _unit_of_work_factory(sqlalchemy_session_maker, TrackingUnitOfWork),
             MockKafkaPublisher(),
         )
         await dispatcher.dispatch_pending()

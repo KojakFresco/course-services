@@ -19,7 +19,9 @@ class AppSettings(BaseSettings):
 class Settings(BaseSettings):
     app: AppSettings
     database_url: str
+    redis_url: str
     max_page_size: int = 100
+
     materials_storage_base_url: str = "http://materials-storage:8000"
     materials_storage_bearer_token: SecretStr = SecretStr("")
     materials_storage_webhook_secret: SecretStr = SecretStr("")
@@ -30,6 +32,7 @@ class Settings(BaseSettings):
     materials_storage_total_timeout: float = Field(default=8.0, gt=0)
     materials_storage_connection_limit: int = Field(default=100, ge=1)
     materials_storage_connection_limit_per_host: int = Field(default=20, ge=0)
+
     integration_requests_poll_interval_seconds: float = Field(default=1.0, gt=0)
     integration_requests_max_concurrency: int = Field(default=10, ge=1)
     integration_requests_max_attempts: int = Field(default=5, ge=1)
