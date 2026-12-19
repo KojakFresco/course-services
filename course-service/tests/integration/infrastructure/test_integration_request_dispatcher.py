@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from course_service.application.errors import (
@@ -910,30 +910,45 @@ def test_retry_delay_uses_relative_jitter_and_is_capped() -> None:
 def test_retry_jitter_ratio_setting_is_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    defaults = Settings(app=AppSettings(), database_url="sqlite+aiosqlite://")
+    defaults = Settings(
+        app=AppSettings(_env_file=None),
+        database_url="sqlite+aiosqlite://",
+        redis_url="redis://localhost:6379/0",
+        jwt_secret=SecretStr("course-service-integration-test-secret"),
+        _env_file=None,
+    )
     assert defaults.integration_requests.retry_jitter_ratio == 0.2
 
     monkeypatch.setenv("INTEGRATION_REQUESTS__RETRY_JITTER_RATIO", "0.35")
     environment_settings = Settings(
-        app=AppSettings(),
+        app=AppSettings(_env_file=None),
         database_url="sqlite+aiosqlite://",
+        redis_url="redis://localhost:6379/0",
+        jwt_secret=SecretStr("course-service-integration-test-secret"),
+        _env_file=None,
     )
     assert environment_settings.integration_requests.retry_jitter_ratio == 0.35
 
     for ratio in (0, 1):
         settings = Settings(
-            app=AppSettings(),
+            app=AppSettings(_env_file=None),
             database_url="sqlite+aiosqlite://",
+            redis_url="redis://localhost:6379/0",
+            jwt_secret=SecretStr("course-service-integration-test-secret"),
             integration_requests=IntegrationRequestsSettings(retry_jitter_ratio=ratio),
+            _env_file=None,
         )
         assert settings.integration_requests.retry_jitter_ratio == ratio
 
     for invalid_ratio in (-0.01, 1.01):
         with pytest.raises(ValidationError):
             Settings(
-                app=AppSettings(),
+                app=AppSettings(_env_file=None),
                 database_url="sqlite+aiosqlite://",
+                redis_url="redis://localhost:6379/0",
+                jwt_secret=SecretStr("course-service-integration-test-secret"),
                 integration_requests=IntegrationRequestsSettings(
                     retry_jitter_ratio=invalid_ratio
                 ),
+                _env_file=None,
             )

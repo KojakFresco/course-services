@@ -2,7 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from course_service.application.services.bulkhead import BulkheadRegistry
 from course_service.application.services.circuit_breaker import (
@@ -229,7 +229,13 @@ async def test_bulkhead_limits_are_independent_and_release_on_error_and_cancel()
 
 
 def test_circuit_breaker_and_bulkhead_settings_have_expected_defaults() -> None:
-    settings = Settings(app=AppSettings(), database_url="sqlite+aiosqlite://")
+    settings = Settings(
+        app=AppSettings(_env_file=None),
+        database_url="sqlite+aiosqlite://",
+        redis_url="redis://localhost:6379/0",
+        jwt_secret=SecretStr("course-service-unit-test-secret-value"),
+        _env_file=None,
+    )
     assert settings.integration_requests.circuit_breaker_window_size == 50
     assert settings.integration_requests.circuit_breaker_minimum_requests == 10
     assert settings.integration_requests.circuit_breaker_error_threshold == 0.5
@@ -239,17 +245,23 @@ def test_circuit_breaker_and_bulkhead_settings_have_expected_defaults() -> None:
 
     with pytest.raises(ValidationError):
         Settings(
-            app=AppSettings(),
+            app=AppSettings(_env_file=None),
             database_url="sqlite+aiosqlite://",
+            redis_url="redis://localhost:6379/0",
+            jwt_secret=SecretStr("course-service-unit-test-secret-value"),
             integration_requests=IntegrationRequestsSettings(
                 circuit_breaker_window_size=5
             ),
+            _env_file=None,
         )
     with pytest.raises(ValidationError):
         Settings(
-            app=AppSettings(),
+            app=AppSettings(_env_file=None),
             database_url="sqlite+aiosqlite://",
+            redis_url="redis://localhost:6379/0",
+            jwt_secret=SecretStr("course-service-unit-test-secret-value"),
             integration_requests=IntegrationRequestsSettings(
                 bulkhead_limits={"materials_storage": 0}
             ),
+            _env_file=None,
         )

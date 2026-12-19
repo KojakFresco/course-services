@@ -15,10 +15,10 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from testcontainers.postgres import PostgresContainer
+from testcontainers.community.postgres import PostgresContainer
 
 from course_service.application.ports import CachePort
-from course_service.core.config import Settings, get_settings
+from course_service.core.config import AppSettings, Settings
 from course_service.infrastructure.persistence.sqlalchemy.models.base import Base
 from course_service.web.api.v1 import api_router
 from course_service.web.app import create_app
@@ -102,11 +102,12 @@ async def sqlalchemy_session_maker(
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return get_settings().model_copy(
-        update={
-            "database_url": f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
-            "jwt_secret": SecretStr("course-service-integration-test-secret"),
-        }
+    return Settings(
+        app=AppSettings(_env_file=None),
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
+        redis_url="redis://localhost:6379/0",
+        jwt_secret=SecretStr("course-service-integration-test-secret"),
+        _env_file=None,
     )
 
 

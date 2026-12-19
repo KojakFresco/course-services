@@ -52,6 +52,7 @@ def test_alembic_upgrade_head_on_postgresql(
         monkeypatch.setenv(
             "JWT_SECRET", "test-only-migration-secret-not-for-production"
         )
+        monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
         alembic_config = Config(str(Path(__file__).parents[3] / "alembic.ini"))
         command.upgrade(alembic_config, "head")
         expected_revision = ScriptDirectory.from_config(

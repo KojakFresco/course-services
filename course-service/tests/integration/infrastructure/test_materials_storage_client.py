@@ -370,12 +370,15 @@ def test_application_lifecycle_starts_and_closes_materials_session(
 @pytest.mark.asyncio
 async def test_settings_expose_materials_storage_environment_defaults() -> None:
     settings = Settings(
-        app=AppSettings(),
+        app=AppSettings(_env_file=None),
         database_url="sqlite+aiosqlite:///:memory:",
+        redis_url="redis://localhost:6379/0",
+        jwt_secret=SecretStr("course-service-integration-test-secret"),
         materials_storage=MaterialsStorageSettings(
             base_url="http://localhost:8000",
             bearer_token=SecretStr("configured"),
         ),
+        _env_file=None,
     )
     assert settings.materials_storage.connect_timeout == 2
     assert settings.materials_storage.sock_read_timeout == 5
@@ -391,7 +394,7 @@ def test_materials_storage_settings_read_from_environment(
     monkeypatch.setenv("MATERIALS_STORAGE__BASE_URL", "https://materials.example")
     monkeypatch.setenv("MATERIALS_STORAGE__BEARER_TOKEN", "environment-token")
     settings = Settings(
-        app=AppSettings(),
+        app=AppSettings(_env_file=None),
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         jwt_secret=SecretStr("course-service-integration-test-secret"),
