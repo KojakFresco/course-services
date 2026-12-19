@@ -1,0 +1,60 @@
+// Use DBML to define your database structure
+// Docs: https://dbml.dbdiagram.io/docs
+
+Table courses {
+  id uuid [pk, not null]
+  title varchar(255) [not null]
+  description text [not null]
+  teacher_id uuid [not null, note: 'External service ID']
+  status varchar(20) [not null, check: `status IN ('ACTIVE', 'CLOSED', 'DRAFT')`]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table assignments {
+  id uuid [pk, not null]
+  course_id uuid [not null]
+  title varchar(255) [not null]
+  description text [not null]
+  attempts_limit integer [not null, check: `attempts_limit > 0`]
+  date_start date [not null]
+  date_end date [not null]
+  materials_url text
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+
+  checks {
+  `date_end >= date_start` [name: 'chk_assignment_dates']
+  }
+}
+
+Table submissions {
+  id uuid [pk, not null]
+  assignment_id uuid [not null]
+  student_id uuid [not null]
+  submitted_at timestamptz [not null]
+  repository_url text [not null]
+  status varchar(20) [not null, check: `status IN ('SUBMITTED', 'PROCESSING', 'COMPLETED', 'FAILED')`]
+  artifacts_url text
+}
+
+Table reviews {
+  id uuid [pk, not null]
+  type varchar(10) [not null, check: `type IN ('auto', 'manual')`]
+  submission_id uuid [not null]
+  feedback text [not null]
+  mark decimal(4,2) [not null, check: `mark >= 0 AND mark <= 10`]
+  status varchar(10) [not null, check: `status IN ('PASSED', 'FAILED')`]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+
+  Indexes {
+    (submission_id, type) [unique]
+  }
+}
+
+Ref: courses.id <? assignments.course_id
+
+Ref: assignments.id <? submissions.assignment_id
+
+Ref: submissions.id <? reviews.submission_id

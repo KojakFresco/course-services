@@ -1,39 +1,45 @@
 [project]
 name = "course-service"
 version = "0.1.0"
-description = "Course service description"
-readme = "README.md"
 requires-python = ">=3.12"
+dependencies = [
+    "aiohttp",
+    "sqlalchemy[asyncio]",
+    "asyncpg",
+    "alembic",
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+    "pydantic-settings",
+    "pyyaml",
+    "pyjwt",
+    "redis",
+    "taskiq",
+    "taskiq-redis",
+]
 
 [dependency-groups]
-dev = [
-    "sqlalchemy>=2.1.1",
-    "uvicorn>=0.54.0",
-    "alembic>=1.20.0",
-    "pyyaml>=6.0.3",
-    "pydantic>=2.13.5",
-    "fastapi>=0.141.1",
-    "starlette>=1.7.0",
-    "pydantic-settings>=2.15.0",
-    { include-group = "test" },
-    { include-group = "lint" },
-]
 test = [
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "pytest-cov>=7.1.0",
-    "httpx2>=2.13.1",
-    "locust>=2.46.6",
-    "aiosqlite>=0.22.1",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "httpx2",
+    "aiosqlite",
+    "locust",
+    "testcontainers[postgres]",
 ]
 lint = [
-    "radon>=6.0.1",
-    "ruff>=0.16.9",
-    "pylint>=4.0.9",
-    "black>=26.5.1",
-    "isort>=9.0.1",
-    "mypy>=2.3.1",
-    "types-pyyaml>=6.0.12.20260906",
+    "ruff",
+    "mypy",
+    "pylint",
+    "black",
+    "isort",
+    "radon",
+    "types-pyyaml",
+]
+dev = [
+    { include-group = "test" },
+    { include-group = "lint" },
 ]
 
 [tool.pytest.ini_options]
@@ -45,23 +51,47 @@ addopts = [
 ]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "unit: isolated unit tests",
+    "integration: tests involving multiple application components",
+    "system: tests of the deployed application",
+]
 
 [tool.coverage.run]
 source = ["src"]
 branch = true
 parallel = true
-omit = ["*/__init__.py", "*/main.py", "src/task_platform/protocols.py", "*/api_server.py"]
+omit = ["*/__init__.py", "*/main.py", "*/persistence/memory/*"]
 
 [tool.coverage.report]
 show_missing = true
 fail_under = 80
 
 [tool.ruff.lint]
+extend-select = ["I", "UP", "F", "B"]
+ignore = ["PIE790"]
 fixable = ["I", "UP", "F401"]
 
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Header",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.Depends",
+    "fastapi.Security",
+    "fastapi.Cookie",
+    "fastapi.Form",
+    "fastapi.File",
+]
+
 [tool.mypy]
+plugins = [
+    "pydantic.mypy"
+]
 strict = true
 files = ["src", "tests"]
+exclude = ["src/course_service/infrastructure/persistence/memory/*"]
 
 [[tool.mypy.overrides]]
 module = "tests.*"

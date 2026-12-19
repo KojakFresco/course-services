@@ -1,0 +1,119 @@
+
+services:
+  db:
+    image: postgres:16-alpine
+    env_file:
+      - ./course-service/.env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - course-service
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - course-service
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    image: course-service/gnezdilov:20261219
+    build:
+      context: ./course-service
+      dockerfile: Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - ./course-service/.env
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - course-service
+    restart: "no"
+
+  api:
+    image: course-service/gnezdilov:20261219
+    build:
+      context: ./course-service
+      dockerfile: Dockerfile
+    command: ["uvicorn", "course_service.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - ./course-service/.env
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - course-service
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/service', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    init: true
+
+  worker:
+    image: course-service/gnezdilov:20261219
+    command:
+      - taskiq
+      - worker
+      - course_service.infrastructure.task_queue.broker:broker
+      - course_service.infrastructure.task_queue.tasks
+      - --ack-type
+      - when_executed
+      - --workers
+      - "1"
+    env_file:
+      - ./course-service/.env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - course-service
+    restart: unless-stopped
+    init: true
+
+  scheduler:
+    image: course-service/gnezdilov:20261219
+    command:
+      - taskiq
+      - scheduler
+      - course_service.infrastructure.task_queue.broker:scheduler
+      - course_service.infrastructure.task_queue.tasks
+    env_file:
+      - ./course-service/.env
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - course-service
+    restart: unless-stopped
+    init: true
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  course-service:
+    driver: bridge

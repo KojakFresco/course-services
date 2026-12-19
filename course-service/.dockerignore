@@ -1,0 +1,30 @@
+# VCS and IDE
+.git
+.idea
+.vscode
+*.swp
+*.swo
+
+# Python artifacts
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Tests and local reports
+tests
+pytest_result.txt
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Build output
+dist
+build
+*.egg-info
