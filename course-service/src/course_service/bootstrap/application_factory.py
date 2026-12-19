@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from course_service.application.ports import UnitOfWorkPort
@@ -21,6 +22,9 @@ from course_service.application.services.reviews import ReviewService
 from course_service.application.services.submissions import SubmissionService
 from course_service.application.services.webhook_events import WebhookEventService
 from course_service.core.config import Settings
+from course_service.infrastructure.cache.redis_cache import (
+    RedisCacheAdapter,
+)
 from course_service.infrastructure.http.materials_storage import (
     MaterialsStorageHttpClient,
 )
@@ -45,6 +49,13 @@ class ApplicationFactory:
     def __init__(self, *, settings: Settings) -> None:
         self.settings = settings
         self.database = Database(settings.database_url)
+
+        self.redis = Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+        )
+        self.cache = RedisCacheAdapter(self.redis)
+
         self.materials_storage = MaterialsStorageHttpClient(
             base_url=settings.materials_storage_base_url,
             bearer_token=settings.materials_storage_bearer_token,
@@ -60,6 +71,7 @@ class ApplicationFactory:
             self.materials_storage,
             configured=bool(settings.materials_storage_bearer_token.get_secret_value()),
         )
+
         self.integration_circuit_breakers = CircuitBreakerRegistry(
             window_size=settings.integration_requests_circuit_breaker_window_size,
             minimum_requests=(
@@ -78,6 +90,7 @@ class ApplicationFactory:
             default_limit=settings.integration_requests_bulkhead_default_limit,
         )
         self.integration_request_dispatcher = IntegrationRequestDispatcher(
+            cache=self.cache,
             unit_of_work_factory=self.unit_of_work,
             handlers={
                 ("materials_storage", "import_materials"): materials_storage_handler
@@ -94,6 +107,7 @@ class ApplicationFactory:
                 settings.integration_requests_processing_lease_seconds
             ),
         )
+
         self._idempotency_locks = KeyedLockRegistry()
         self._publisher = MockKafkaPublisher()
         self.outbox_dispatcher = OutboxDispatcher(
@@ -110,6 +124,7 @@ class ApplicationFactory:
             await self.integration_request_dispatcher.stop()
         finally:
             await self.materials_storage.close()
+            await self.redis.aclose()
 
     @asynccontextmanager
     async def unit_of_work(self) -> AsyncIterator[UnitOfWorkPort]:
@@ -123,8 +138,8 @@ class ApplicationFactory:
         uow = UnitOfWork(session)
         idempotency = IdempotencyService(self._idempotency_locks)
         return RequestServices(
-            course=CourseService(uow, idempotency),
-            assignment=AssignmentService(uow, idempotency),
+            course=CourseService(uow, idempotency, self.cache),
+            assignment=AssignmentService(uow, idempotency, self.cache),
             submission=SubmissionService(uow, idempotency),
             review=ReviewService(uow, idempotency),
             webhook_events=WebhookEventService(uow),

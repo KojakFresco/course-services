@@ -17,7 +17,7 @@ from course_service.application.models.integration_requests import (
     IntegrationRequestStatus,
 )
 from course_service.application.models.materials import MaterialsImportReceipt
-from course_service.application.ports import UnitOfWorkPort
+from course_service.application.ports import CachePort, UnitOfWorkPort
 from course_service.application.services.bulkhead import BulkheadRegistry
 from course_service.application.services.circuit_breaker import (
     CircuitBreakerRegistry,
@@ -51,6 +51,20 @@ from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
 
 MATERIALS_SERVICE = "materials_storage"
 IMPORT_OPERATION = "import_materials"
+
+
+class NoOpCache(CachePort):
+    async def get(self, key: str) -> str | None:
+        return None
+
+    async def set(self, key: str, value: str, ttl: int) -> None:
+        pass
+
+    async def delete(self, key: str) -> None:
+        pass
+
+    async def delete_pattern(self, pattern: str) -> None:
+        pass
 
 
 class ScriptedMaterialsStorage:
@@ -110,6 +124,7 @@ def _dispatcher(
             active_transactions[0] += delta
 
     return IntegrationRequestDispatcher(
+        cache=NoOpCache(),
         unit_of_work_factory=_uow_factory(session_maker, track_active),
         handlers={
             (MATERIALS_SERVICE, IMPORT_OPERATION): MaterialsStorageImportHandler(
@@ -426,6 +441,7 @@ async def test_missing_handler_and_invalid_payload_do_not_consume_attempts(
     )
     storage = ScriptedMaterialsStorage()
     missing_dispatcher = IntegrationRequestDispatcher(
+        cache=NoOpCache(),
         unit_of_work_factory=_uow_factory(sqlalchemy_session_maker),
         handlers={},
         circuit_breakers=CircuitBreakerRegistry(
@@ -732,6 +748,7 @@ async def test_dispatcher_bounds_concurrent_operations_and_stops_cleanly(
     assert len(storage.calls) == 2
 
     polling_dispatcher = IntegrationRequestDispatcher(
+        cache=NoOpCache(),
         unit_of_work_factory=_uow_factory(sqlalchemy_session_maker),
         handlers={},
         circuit_breakers=CircuitBreakerRegistry(

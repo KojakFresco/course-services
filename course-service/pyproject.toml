@@ -26,6 +26,7 @@ dev = [
     "pyjwt>=2.15.1",
     "taskiq>=0.13.0",
     "taskiq-redis>=1.2.4",
+    "redis>=8.2.1",
     { include-group = "test" },
     { include-group = "lint" },
 ]

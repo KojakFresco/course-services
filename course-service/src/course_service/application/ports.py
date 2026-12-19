@@ -251,3 +251,18 @@ class UnitOfWorkPort(Protocol):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None: ...
+
+
+class CachePort(Protocol):
+    async def get(self, key: str) -> str | None: ...
+
+    async def set(
+        self,
+        key: str,
+        value: str,
+        ttl: int,
+    ) -> None: ...
+
+    async def delete(self, key: str) -> None: ...
+
+    async def delete_pattern(self, pattern: str) -> None: ...

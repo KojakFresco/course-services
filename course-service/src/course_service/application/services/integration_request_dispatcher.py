@@ -13,6 +13,7 @@ from course_service.application.errors import (
 )
 from course_service.application.models.integration_requests import IntegrationRequestDTO
 from course_service.application.ports import (
+    CachePort,
     IntegrationRequestHandlerPort,
     UnitOfWorkPort,
 )
@@ -74,6 +75,7 @@ class IntegrationRequestDispatcher:
     def __init__(
         self,
         *,
+        cache: CachePort,
         unit_of_work_factory: Callable[[], AbstractAsyncContextManager[UnitOfWorkPort]],
         handlers: Mapping[tuple[str, str], IntegrationRequestHandlerPort],
         circuit_breakers: CircuitBreakerRegistry,
@@ -88,6 +90,7 @@ class IntegrationRequestDispatcher:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         random_uniform: Callable[[float, float], float] = random.uniform,
     ) -> None:
+        self._cache = cache
         self._unit_of_work_factory = unit_of_work_factory
         self._handlers = dict(handlers)
         self._circuit_breakers = circuit_breakers
@@ -369,8 +372,8 @@ class IntegrationRequestDispatcher:
                     error=last_error,
                 )
 
-    @staticmethod
     async def _set_materials_status(
+        self,
         uow: UnitOfWorkPort,
         request: IntegrationRequestDTO,
         status: MaterialsProcessingStatus,
@@ -382,16 +385,22 @@ class IntegrationRequestDispatcher:
             or request.operation != "import_materials"
         ):
             return
+
         raw_assignment_id = request.payload.get("assignment_id")
         if not isinstance(raw_assignment_id, str):
             return
+
         try:
             assignment_id = UUID(raw_assignment_id)
         except ValueError:
             return
+
         await uow.assignments.record_materials_processing_result(
             assignment_id,
             status=status,
             material_storage_url=None,
             error=error,
         )
+
+        await self._cache.delete(f"assignments:item:{assignment_id}")
+        await self._cache.delete_pattern("assignments:list:*")

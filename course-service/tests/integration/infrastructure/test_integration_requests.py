@@ -11,7 +11,10 @@ from course_service.application.models.integration_requests import (
     IntegrationRequestDTO,
     IntegrationRequestStatus,
 )
-from course_service.application.ports import IntegrationRequestRepositoryPort
+from course_service.application.ports import (
+    CachePort,
+    IntegrationRequestRepositoryPort,
+)
 from course_service.application.services.assignments import AssignmentService
 from course_service.application.services.idempotency import IdempotencyService
 from course_service.domain import Course, CourseStatus, MaterialsProcessingStatus
@@ -25,6 +28,20 @@ from course_service.infrastructure.persistence.sqlalchemy.repositories.integrati
 from course_service.infrastructure.persistence.sqlalchemy.unit_of_work import (
     UnitOfWork,
 )
+
+
+class NoOpCache(CachePort):
+    async def get(self, key: str) -> str | None:
+        return None
+
+    async def set(self, key: str, value: str, ttl: int) -> None:
+        pass
+
+    async def delete(self, key: str) -> None:
+        pass
+
+    async def delete_pattern(self, pattern: str) -> None:
+        pass
 
 
 @pytest.mark.asyncio
@@ -46,7 +63,9 @@ async def test_assignment_with_materials_creates_pending_import_request_atomical
 
     async with sqlalchemy_session_maker() as session:
         service = AssignmentService(
-            UnitOfWork(session), IdempotencyService(KeyedLockRegistry())
+            UnitOfWork(session),
+            IdempotencyService(KeyedLockRegistry()),
+            NoOpCache(),
         )
         assignment = await service.create(
             AssignmentCreateData(
