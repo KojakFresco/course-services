@@ -67,7 +67,9 @@ def _configure_secrets(app: FastAPI) -> None:
     application = app.state.application
     application.settings = application.settings.model_copy(
         update={
-            "materials_storage_webhook_secret": SecretStr(MATERIALS_SECRET),
+            "materials_storage": application.settings.materials_storage.model_copy(
+                update={"webhook_secret": SecretStr(MATERIALS_SECRET)}
+            ),
             "artifacts_storage_webhook_secret": SecretStr(ARTIFACTS_SECRET),
         }
     )

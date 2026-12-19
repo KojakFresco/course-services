@@ -18,7 +18,7 @@ from course_service.application.errors import (
 )
 from course_service.application.models.materials import MaterialsImportReceipt
 from course_service.application.ports import MaterialsStoragePort
-from course_service.core.config import AppSettings, Settings
+from course_service.core.config import AppSettings, MaterialsStorageSettings, Settings
 from course_service.infrastructure.http.materials_storage import (
     MaterialsStorageConfigurationError,
     MaterialsStorageHttpClient,
@@ -370,22 +370,24 @@ async def test_settings_expose_materials_storage_environment_defaults() -> None:
     settings = Settings(
         app=AppSettings(),
         database_url="sqlite+aiosqlite:///:memory:",
-        materials_storage_base_url="http://localhost:8000",
-        materials_storage_bearer_token=SecretStr("configured"),
+        materials_storage=MaterialsStorageSettings(
+            base_url="http://localhost:8000",
+            bearer_token=SecretStr("configured"),
+        ),
     )
-    assert settings.materials_storage_connect_timeout == 2
-    assert settings.materials_storage_sock_read_timeout == 5
-    assert settings.materials_storage_total_timeout == 8
-    assert settings.materials_storage_connection_limit > 0
-    assert settings.materials_storage_connection_limit_per_host > 0
+    assert settings.materials_storage.connect_timeout == 2
+    assert settings.materials_storage.sock_read_timeout == 5
+    assert settings.materials_storage.total_timeout == 8
+    assert settings.materials_storage.connection_limit > 0
+    assert settings.materials_storage.connection_limit_per_host > 0
     assert "configured" not in repr(settings)
 
 
 def test_materials_storage_settings_read_from_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("MATERIALS_STORAGE_BASE_URL", "https://materials.example")
-    monkeypatch.setenv("MATERIALS_STORAGE_BEARER_TOKEN", "environment-token")
+    monkeypatch.setenv("MATERIALS_STORAGE__BASE_URL", "https://materials.example")
+    monkeypatch.setenv("MATERIALS_STORAGE__BEARER_TOKEN", "environment-token")
     settings = Settings(
         app=AppSettings(),
         database_url="sqlite+aiosqlite:///:memory:",
@@ -393,8 +395,8 @@ def test_materials_storage_settings_read_from_environment(
         jwt_secret=SecretStr("course-service-integration-test-secret"),
         _env_file=None,
     )
-    assert settings.materials_storage_base_url == "https://materials.example"
+    assert settings.materials_storage.base_url == "https://materials.example"
     assert (
-        settings.materials_storage_bearer_token.get_secret_value()
+        settings.materials_storage.bearer_token.get_secret_value()
         == "environment-token"
     )

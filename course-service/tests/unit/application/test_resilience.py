@@ -10,7 +10,11 @@ from course_service.application.services.circuit_breaker import (
     CircuitBreakerRegistry,
     CircuitState,
 )
-from course_service.core.config import AppSettings, Settings
+from course_service.core.config import (
+    AppSettings,
+    IntegrationRequestsSettings,
+    Settings,
+)
 
 
 def _breaker(
@@ -224,22 +228,26 @@ async def test_bulkhead_limits_are_independent_and_release_on_error_and_cancel()
 
 def test_circuit_breaker_and_bulkhead_settings_have_expected_defaults() -> None:
     settings = Settings(app=AppSettings(), database_url="sqlite+aiosqlite://")
-    assert settings.integration_requests_circuit_breaker_window_size == 50
-    assert settings.integration_requests_circuit_breaker_minimum_requests == 10
-    assert settings.integration_requests_circuit_breaker_error_threshold == 0.5
-    assert settings.integration_requests_circuit_breaker_open_seconds == 15
-    assert settings.integration_requests_circuit_breaker_half_open_max_probes == 2
-    assert settings.integration_requests_bulkhead_limits == {"materials_storage": 10}
+    assert settings.integration_requests.circuit_breaker_window_size == 50
+    assert settings.integration_requests.circuit_breaker_minimum_requests == 10
+    assert settings.integration_requests.circuit_breaker_error_threshold == 0.5
+    assert settings.integration_requests.circuit_breaker_open_seconds == 15
+    assert settings.integration_requests.circuit_breaker_half_open_max_probes == 2
+    assert settings.integration_requests.bulkhead_limits == {"materials_storage": 10}
 
     with pytest.raises(ValidationError):
         Settings(
             app=AppSettings(),
             database_url="sqlite+aiosqlite://",
-            integration_requests_circuit_breaker_window_size=5,
+            integration_requests=IntegrationRequestsSettings(
+                circuit_breaker_window_size=5
+            ),
         )
     with pytest.raises(ValidationError):
         Settings(
             app=AppSettings(),
             database_url="sqlite+aiosqlite://",
-            integration_requests_bulkhead_limits={"materials_storage": 0},
+            integration_requests=IntegrationRequestsSettings(
+                bulkhead_limits={"materials_storage": 0}
+            ),
         )

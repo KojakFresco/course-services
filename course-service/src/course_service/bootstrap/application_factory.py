@@ -60,37 +60,37 @@ class ApplicationFactory:
         self.rate_limiter = RedisRateLimiter(self.redis)
 
         self.materials_storage = MaterialsStorageHttpClient(
-            base_url=settings.materials_storage_base_url,
-            bearer_token=settings.materials_storage_bearer_token,
-            connect_timeout=settings.materials_storage_connect_timeout,
-            sock_read_timeout=settings.materials_storage_sock_read_timeout,
-            total_timeout=settings.materials_storage_total_timeout,
-            connection_limit=settings.materials_storage_connection_limit,
+            base_url=settings.materials_storage.base_url,
+            bearer_token=settings.materials_storage.bearer_token,
+            connect_timeout=settings.materials_storage.connect_timeout,
+            sock_read_timeout=settings.materials_storage.sock_read_timeout,
+            total_timeout=settings.materials_storage.total_timeout,
+            connection_limit=settings.materials_storage.connection_limit,
             connection_limit_per_host=(
-                settings.materials_storage_connection_limit_per_host
+                settings.materials_storage.connection_limit_per_host
             ),
         )
         materials_storage_handler = MaterialsStorageImportHandler(
             self.materials_storage,
-            configured=bool(settings.materials_storage_bearer_token.get_secret_value()),
+            configured=bool(settings.materials_storage.bearer_token.get_secret_value()),
         )
 
         self.integration_circuit_breakers = CircuitBreakerRegistry(
-            window_size=settings.integration_requests_circuit_breaker_window_size,
+            window_size=settings.integration_requests.circuit_breaker_window_size,
             minimum_requests=(
-                settings.integration_requests_circuit_breaker_minimum_requests
+                settings.integration_requests.circuit_breaker_minimum_requests
             ),
             error_threshold=(
-                settings.integration_requests_circuit_breaker_error_threshold
+                settings.integration_requests.circuit_breaker_error_threshold
             ),
-            open_seconds=settings.integration_requests_circuit_breaker_open_seconds,
+            open_seconds=settings.integration_requests.circuit_breaker_open_seconds,
             half_open_max_probes=(
-                settings.integration_requests_circuit_breaker_half_open_max_probes
+                settings.integration_requests.circuit_breaker_half_open_max_probes
             ),
         )
         self.integration_bulkheads = BulkheadRegistry(
-            limits=settings.integration_requests_bulkhead_limits,
-            default_limit=settings.integration_requests_bulkhead_default_limit,
+            limits=settings.integration_requests.bulkhead_limits,
+            default_limit=settings.integration_requests.bulkhead_default_limit,
         )
         self.integration_request_dispatcher = IntegrationRequestDispatcher(
             cache=self.cache,
@@ -100,14 +100,14 @@ class ApplicationFactory:
             },
             circuit_breakers=self.integration_circuit_breakers,
             bulkheads=self.integration_bulkheads,
-            poll_interval=settings.integration_requests_poll_interval_seconds,
-            batch_size=settings.integration_requests_max_concurrency,
-            max_attempts=settings.integration_requests_max_attempts,
-            base_delay=settings.integration_requests_retry_base_delay_seconds,
-            max_delay=settings.integration_requests_retry_max_delay_seconds,
-            jitter_ratio=settings.integration_requests_retry_jitter_ratio,
+            poll_interval=settings.integration_requests.poll_interval_seconds,
+            batch_size=settings.integration_requests.max_concurrency,
+            max_attempts=settings.integration_requests.max_attempts,
+            base_delay=settings.integration_requests.retry_base_delay_seconds,
+            max_delay=settings.integration_requests.retry_max_delay_seconds,
+            jitter_ratio=settings.integration_requests.retry_jitter_ratio,
             processing_lease_seconds=(
-                settings.integration_requests_processing_lease_seconds
+                settings.integration_requests.processing_lease_seconds
             ),
         )
 

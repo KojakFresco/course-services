@@ -37,7 +37,7 @@ async def receive_materials_webhook(
         header_event_id = verify_webhook_headers(
             headers=request.headers,
             raw_body=raw_body,
-            secret=application.settings.materials_storage_webhook_secret,
+            secret=application.settings.materials_storage.webhook_secret,
             timestamp_tolerance_seconds=(
                 application.settings.webhook_timestamp_tolerance_seconds
             ),

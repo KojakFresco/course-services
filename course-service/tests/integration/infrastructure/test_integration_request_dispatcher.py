@@ -31,7 +31,11 @@ from course_service.application.services.integration_request_dispatcher import (
 from course_service.application.services.integration_request_handlers import (
     MaterialsStorageImportHandler,
 )
-from course_service.core.config import AppSettings, Settings
+from course_service.core.config import (
+    AppSettings,
+    IntegrationRequestsSettings,
+    Settings,
+)
 from course_service.domain import CourseStatus, MaterialsProcessingStatus
 from course_service.infrastructure.persistence.sqlalchemy.models.assignments import (
     AssignmentModel,
@@ -901,22 +905,33 @@ def test_retry_delay_uses_relative_jitter_and_is_capped() -> None:
     assert scheduled >= retry_after
 
 
-def test_retry_jitter_ratio_setting_is_bounded() -> None:
+def test_retry_jitter_ratio_setting_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     defaults = Settings(app=AppSettings(), database_url="sqlite+aiosqlite://")
-    assert defaults.integration_requests_retry_jitter_ratio == 0.2
+    assert defaults.integration_requests.retry_jitter_ratio == 0.2
+
+    monkeypatch.setenv("INTEGRATION_REQUESTS__RETRY_JITTER_RATIO", "0.35")
+    environment_settings = Settings(
+        app=AppSettings(),
+        database_url="sqlite+aiosqlite://",
+    )
+    assert environment_settings.integration_requests.retry_jitter_ratio == 0.35
 
     for ratio in (0, 1):
         settings = Settings(
             app=AppSettings(),
             database_url="sqlite+aiosqlite://",
-            integration_requests_retry_jitter_ratio=ratio,
+            integration_requests=IntegrationRequestsSettings(retry_jitter_ratio=ratio),
         )
-        assert settings.integration_requests_retry_jitter_ratio == ratio
+        assert settings.integration_requests.retry_jitter_ratio == ratio
 
     for invalid_ratio in (-0.01, 1.01):
         with pytest.raises(ValidationError):
             Settings(
                 app=AppSettings(),
                 database_url="sqlite+aiosqlite://",
-                integration_requests_retry_jitter_ratio=invalid_ratio,
+                integration_requests=IntegrationRequestsSettings(
+                    retry_jitter_ratio=invalid_ratio
+                ),
             )
