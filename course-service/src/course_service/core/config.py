@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     database_url: str
     redis_url: str
     max_page_size: int = 100
+    jwt_secret: SecretStr = Field(min_length=32)
 
     materials_storage_base_url: str = "http://materials-storage:8000"
     materials_storage_bearer_token: SecretStr = SecretStr("")

@@ -10,9 +10,11 @@ from course_service.application.models.commands import (
 from course_service.application.services.reviews import ReviewService
 from course_service.web.dependencies import (
     get_review_service,
+    require_roles,
 )
 from course_service.web.schemas.errors import ErrorResponse
 from course_service.web.schemas.reviews import Review, ReviewCreate, ReviewUpdate
+from course_service.web.security import UserRole
 
 reviews_router = APIRouter(prefix="/api/v1/submissions/{id}/review", tags=["Reviews"])
 
@@ -21,6 +23,9 @@ reviews_router = APIRouter(prefix="/api/v1/submissions/{id}/review", tags=["Revi
     "/",
     response_model=Review,
     responses={"401": {"model": ErrorResponse}, "404": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def get_submission_review(
     id: UUID,
@@ -36,8 +41,10 @@ async def get_submission_review(
     responses={
         "400": {"model": ErrorResponse},
         "401": {"model": ErrorResponse},
+        "403": {"model": ErrorResponse},
         "404": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR))],
 )
 async def create_submission_review(
     id: UUID,
@@ -59,8 +66,10 @@ async def create_submission_review(
     responses={
         "400": {"model": ErrorResponse},
         "401": {"model": ErrorResponse},
+        "403": {"model": ErrorResponse},
         "404": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR))],
 )
 async def update_submission_review(
     id: UUID,

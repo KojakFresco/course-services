@@ -1,11 +1,14 @@
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 
+import jwt
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from course_service.application.ports import CachePort
@@ -13,6 +16,7 @@ from course_service.core.config import Settings, get_settings
 from course_service.infrastructure.persistence.sqlalchemy.models.base import Base
 from course_service.web.api.v1 import api_router
 from course_service.web.app import create_app
+from course_service.web.security import UserRole
 
 
 class InMemoryCache(CachePort):
@@ -60,7 +64,10 @@ async def sqlalchemy_session_maker(
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return get_settings().model_copy(
-        update={"database_url": f"sqlite+aiosqlite:///{tmp_path / 'test.db'}"}
+        update={
+            "database_url": f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
+            "jwt_secret": SecretStr("course-service-integration-test-secret"),
+        }
     )
 
 
@@ -91,6 +98,28 @@ def app(
 
 
 @pytest.fixture
-def app_client(app: FastAPI) -> Iterator[TestClient]:
-    with TestClient(app) as client:
+def create_access_token(app: FastAPI) -> Callable[[UserRole], str]:
+    def create_token(role: UserRole) -> str:
+        return jwt.encode(
+            {
+                "sub": "00000000-0000-0000-0000-000000000001",
+                "role": role.value,
+                "exp": datetime.now(UTC) + timedelta(minutes=5),
+            },
+            app.state.application.settings.jwt_secret.get_secret_value(),
+            algorithm="HS256",
+        )
+
+    return create_token
+
+
+@pytest.fixture
+def app_client(
+    app: FastAPI,
+    create_access_token: Callable[[UserRole], str],
+) -> Iterator[TestClient]:
+    with TestClient(
+        app,
+        headers={"Authorization": f"Bearer {create_access_token(UserRole.ADMIN)}"},
+    ) as client:
         yield client

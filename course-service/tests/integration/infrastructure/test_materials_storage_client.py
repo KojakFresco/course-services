@@ -390,6 +390,7 @@ def test_materials_storage_settings_read_from_environment(
         app=AppSettings(),
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
+        jwt_secret=SecretStr("course-service-integration-test-secret"),
         _env_file=None,
     )
     assert settings.materials_storage_base_url == "https://materials.example"

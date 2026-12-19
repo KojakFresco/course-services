@@ -10,6 +10,7 @@ from course_service.application.models.commands import (
 from course_service.application.services import CourseService
 from course_service.web.dependencies import (
     get_course_service,
+    require_roles,
 )
 from course_service.web.schemas.base_schemas import Pagination
 from course_service.web.schemas.courses import (
@@ -19,12 +20,18 @@ from course_service.web.schemas.courses import (
     CourseUpdate,
 )
 from course_service.web.schemas.errors import ErrorResponse
+from course_service.web.security import UserRole
 
 courses_router = APIRouter(prefix="/api/v1/courses", tags=["Courses"])
 
 
 @courses_router.get(
-    "/", response_model=CoursesGetResponse, responses={"401": {"model": ErrorResponse}}
+    "/",
+    response_model=CoursesGetResponse,
+    responses={"401": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def list_courses(
     service: Annotated[CourseService, Depends(get_course_service)],
@@ -47,6 +54,7 @@ async def list_courses(
         "401": {"model": ErrorResponse},
         "403": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN))],
 )
 async def create_course(
     body: CourseCreate,
@@ -63,6 +71,9 @@ async def create_course(
     "/{id}",
     response_model=Course,
     responses={"401": {"model": ErrorResponse}, "404": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def get_course(
     id: UUID,
@@ -80,6 +91,7 @@ async def get_course(
         "403": {"model": ErrorResponse},
         "404": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR))],
 )
 async def update_course(
     id: UUID,
@@ -98,6 +110,7 @@ async def update_course(
         "403": {"model": ErrorResponse},
         "404": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN))],
 )
 async def delete_course(
     id: UUID,

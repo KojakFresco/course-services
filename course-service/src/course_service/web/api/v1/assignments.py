@@ -10,6 +10,7 @@ from course_service.application.models.commands import (
 from course_service.application.services.assignments import AssignmentService
 from course_service.web.dependencies import (
     get_assignment_service,
+    require_roles,
 )
 from course_service.web.schemas.assignments import (
     Assignment,
@@ -19,6 +20,7 @@ from course_service.web.schemas.assignments import (
 )
 from course_service.web.schemas.base_schemas import Pagination
 from course_service.web.schemas.errors import ErrorResponse
+from course_service.web.security import UserRole
 
 assignments_router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"])
 
@@ -27,6 +29,9 @@ assignments_router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"
     "/",
     response_model=AssignmentsGetResponse,
     responses={"401": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def list_assignments(
     service: Annotated[AssignmentService, Depends(get_assignment_service)],
@@ -49,6 +54,7 @@ async def list_assignments(
         "401": {"model": ErrorResponse},
         "403": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR))],
 )
 async def create_assignment(
     body: AssignmentCreate,
@@ -65,6 +71,9 @@ async def create_assignment(
     "/{id}",
     response_model=Assignment,
     responses={"401": {"model": ErrorResponse}, "404": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def get_assignment(
     id: UUID,
@@ -82,6 +91,7 @@ async def get_assignment(
         "403": {"model": ErrorResponse},
         "404": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR))],
 )
 async def update_assignment(
     id: UUID,
@@ -102,6 +112,7 @@ async def update_assignment(
         "403": {"model": ErrorResponse},
         "404": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR))],
 )
 async def delete_assignment(
     id: UUID,

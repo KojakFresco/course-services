@@ -5,13 +5,14 @@ from fastapi import APIRouter, Depends, Header
 
 from course_service.application.models.commands import SubmissionCreateData
 from course_service.application.services.submissions import SubmissionService
-from course_service.web.dependencies import get_submission_service
+from course_service.web.dependencies import get_submission_service, require_roles
 from course_service.web.schemas.errors import ErrorResponse
 from course_service.web.schemas.submissions import (
     Artifact,
     Submission,
     SubmissionCreate,
 )
+from course_service.web.security import UserRole
 
 submissions_router = APIRouter(prefix="/api/v1/submissions", tags=["Submissions"])
 
@@ -23,8 +24,10 @@ submissions_router = APIRouter(prefix="/api/v1/submissions", tags=["Submissions"
     responses={
         "400": {"model": ErrorResponse},
         "401": {"model": ErrorResponse},
+        "403": {"model": ErrorResponse},
         "409": {"model": ErrorResponse},
     },
+    dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.STUDENT))],
 )
 async def create_submission(
     body: SubmissionCreate,
@@ -41,6 +44,9 @@ async def create_submission(
     "/{id}",
     response_model=Submission,
     responses={"401": {"model": ErrorResponse}, "404": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def get_submission(
     id: UUID,
@@ -53,6 +59,9 @@ async def get_submission(
     "/{id}/artifacts",
     response_model=list[Artifact],
     responses={"401": {"model": ErrorResponse}, "404": {"model": ErrorResponse}},
+    dependencies=[
+        Depends(require_roles(UserRole.ADMIN, UserRole.PROFESSOR, UserRole.STUDENT))
+    ],
 )
 async def get_submission_artifacts(
     id: UUID,
